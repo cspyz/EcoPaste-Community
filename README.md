@@ -18,6 +18,11 @@
   <img alt="License Apache-2.0" src="https://img.shields.io/badge/License-Apache--2.0-green?style=flat-square" />
 </div>
 
+> **Unofficial Community Edition**
+> This build is independently maintained by cspyz and is **not affiliated with, sponsored by, or endorsed by** the original author ayangweb or the EcoPasteHub organization. The project name and logo are used solely for attribution; the Apache-2.0 license grants no trademark rights. For the official release, please use [ayangweb/EcoPaste](https://github.com/ayangweb/EcoPaste).
+>
+> Because the app identifier (`com.cspyz.ecopaste`) differs from the official one (`com.ayangweb.eco-paste`), both builds can coexist on the same machine without overwriting each other, and each keeps its own data directory. To migrate from the official build, export a backup and import it here.
+
 ## About & Upstream Attribution
 
 This repository is an enhanced derivative based on the open-source project **[ayangweb/EcoPaste](https://github.com/ayangweb/EcoPaste)** (`v1.1.0`), distributed under the [Apache License 2.0](./LICENSE) with full upstream copyright and notice preserved in [NOTICE](./NOTICE).

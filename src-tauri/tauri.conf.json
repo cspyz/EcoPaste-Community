@@ -40,14 +40,14 @@
   },
   "bundle": {
     "active": true,
-    "copyright": "Copyright 2026 ayangweb",
-    "createUpdaterArtifacts": true,
+    "copyright": "Copyright 2026 ayangweb; modifications Copyright 2026 cspyz",
+    "createUpdaterArtifacts": false,
     "fileAssociations": [
       {
         "description": "EcoPaste history backup",
         "exportedType": {
           "conformsTo": ["public.data"],
-          "identifier": "com.ayangweb.eco-paste.backup"
+          "identifier": "com.cspyz.ecopaste.backup"
         },
         "ext": ["ecopastebak"],
         "mimeType": "application/vnd.ecopaste.backup",
@@ -68,12 +68,11 @@
     "shortDescription": "EcoPaste",
     "targets": ["nsis", "dmg", "app"]
   },
-  "identifier": "com.ayangweb.eco-paste",
+  "identifier": "com.cspyz.ecopaste",
   "plugins": {
     "updater": {
-      "active": true,
-      "endpoints": ["https://releases.ecopaste.cn/update?channel=stable"],
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDIwMzUzRkJCQUI3NjY4RgpSV1NQWnJlNisxTURBbFE2WWJpUlBJR0x0OXJOclVuUGlVYVhoNjJPZitYN0Q4V05GeW1aU2w0Zwo=",
+      "active": false,
+      "endpoints": ["https://github.com/cspyz/EcoPaste-Community/releases/latest/download/latest.json"],
       "windows": {
         "installMode": "passive"
       }

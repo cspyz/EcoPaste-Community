@@ -18,6 +18,11 @@
   <img alt="License Apache-2.0" src="https://img.shields.io/badge/License-Apache--2.0-green?style=flat-square" />
 </div>
 
+> **非官方社区维护版（Unofficial Community Edition）**
+> 本项目由个人（cspyz）独立维护，与原作者 ayangweb 及 EcoPasteHub 组织**无隶属关系，亦未获其背书**。名称与图标仅用于说明来源，Apache-2.0 许可不包含商标授权。如需官方版本，请前往 [ayangweb/EcoPaste](https://github.com/ayangweb/EcoPaste)。
+>
+> 由于应用标识（`com.cspyz.ecopaste`）与官方版（`com.ayangweb.eco-paste`）不同，两者可在同一台机器上共存、互不覆盖，数据目录亦相互独立。从官方版迁移请通过「导出备份 → 导入备份」完成。
+
 ## 项目说明与上游致谢
 
 本项目基于开源项目 **[ayangweb/EcoPaste](https://github.com/ayangweb/EcoPaste)**（`v1.1.0`）进行二次开发优化，遵循 [Apache License 2.0](./LICENSE) 开源协议，完整保留上游著作权与许可声明（详见 [NOTICE](./NOTICE)）。
