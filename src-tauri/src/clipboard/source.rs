@@ -36,6 +36,18 @@ pub fn detect_frontmost() -> Option<FrontmostApp> {
     }
 }
 
+/// 判断本次剪贴板变更是否源于 EcoPaste 自身进程（用于屏蔽窗口内原生 Ctrl+C 复制重复入库）。
+pub fn is_clipboard_origin_self() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        windows::is_clipboard_origin_self()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
     use super::{FrontmostApp, Platform};
@@ -95,7 +107,43 @@ mod windows {
     use winapi::um::processthreadsapi::OpenProcess;
     use winapi::um::winbase::QueryFullProcessImageNameW;
     use winapi::um::winnt::PROCESS_QUERY_LIMITED_INFORMATION;
-    use winapi::um::winuser::{GetForegroundWindow, GetWindowThreadProcessId};
+    use winapi::um::winuser::{
+        GetAncestor, GetClipboardOwner, GetForegroundWindow, GetWindowThreadProcessId, GA_ROOTOWNER,
+    };
+
+    pub(super) fn is_clipboard_origin_self() -> bool {
+        let self_pid = std::process::id();
+        unsafe {
+            let fg = GetForegroundWindow();
+            if hwnd_pid(fg) == Some(self_pid) {
+                return true;
+            }
+            let owner = GetClipboardOwner();
+            if !owner.is_null() {
+                if hwnd_pid(owner) == Some(self_pid) {
+                    return true;
+                }
+                let root = GetAncestor(owner, GA_ROOTOWNER);
+                if !root.is_null() && hwnd_pid(root) == Some(self_pid) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    unsafe fn hwnd_pid(hwnd: HWND) -> Option<DWORD> {
+        if hwnd.is_null() {
+            return None;
+        }
+        let mut pid: DWORD = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 {
+            None
+        } else {
+            Some(pid)
+        }
+    }
 
     pub(super) fn detect() -> Option<FrontmostApp> {
         let exe_path = unsafe { foreground_exe_path() }?;

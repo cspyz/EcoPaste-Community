@@ -36,6 +36,14 @@ const SHORTCUTS: Shortcut[] = [
     keys: ["CmdOrCtrl", "Backspace"],
     labelKey: "shortcuts.deleteSelected",
   },
+  {
+    keys: ["CmdOrCtrl", "Click"],
+    labelKey: "shortcuts.multiSelectToggle",
+  },
+  {
+    keys: ["Shift", "Click"],
+    labelKey: "shortcuts.multiSelectRange",
+  },
   { keys: ["ArrowUp", "/", "ArrowDown"], labelKey: "shortcuts.navigate" },
   { keys: "CmdOrCtrl+F", labelKey: "shortcuts.focusSearch" },
   { keys: "CmdOrCtrl+Q", labelKey: "shortcuts.toggleRange" },
@@ -51,6 +59,10 @@ const SHORTCUTS: Shortcut[] = [
   { keys: "CmdOrCtrl+P", labelKey: "shortcuts.pinWindow" },
   { keys: "CmdOrCtrl+K", labelKey: "shortcuts.showShortcuts" },
   { keys: "CmdOrCtrl+,", labelKey: "shortcuts.openPreference" },
+  { keys: ["R", "/", "Shift", "R"], labelKey: "shortcuts.imageRotate" },
+  { keys: ["H", "/", "V"], labelKey: "shortcuts.imageFlip" },
+  { keys: ["C", "/", "M"], labelKey: "shortcuts.imageCropAnnotate" },
+  { keys: "T", labelKey: "shortcuts.imagePinMode" },
   { keys: "Escape", labelKey: "shortcuts.closePreviewFilterWindow" },
 ];
 
@@ -79,7 +91,9 @@ const ShortcutList: FC = () => {
           <div className="flex items-center gap-1">
             {getShortcutKeyDisplays(item.keys).map((key, index) => (
               // biome-ignore lint/suspicious/noArrayIndexKey: 静态序列且不会重排
-              <Kbd key={index}>{key}</Kbd>
+              <Kbd key={index}>
+                {key === "CLICK" ? t("shortcuts.clickKey") : key}
+              </Kbd>
             ))}
           </div>
         </div>

@@ -155,6 +155,11 @@ pub async fn status(app: &AppHandle) -> AppUpdateStatus {
 }
 
 pub async fn check(app: &AppHandle, mode: CheckMode) -> Result<AppUpdateStatus> {
+    if !is_update_endpoint_configured() {
+        app.state::<UpdateState>().set_update(None);
+        return Ok(status(app).await);
+    }
+
     if matches!(mode, CheckMode::Auto) && !should_auto_check(app) {
         return Ok(status(app).await);
     }
@@ -262,6 +267,10 @@ pub fn skip(app: &AppHandle, version: String) -> Result<AppUpdateStatus> {
 }
 
 pub fn schedule_auto_check(app: &AppHandle) {
+    if !is_update_endpoint_configured() {
+        return;
+    }
+
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(AUTO_CHECK_INITIAL_DELAY_SECONDS)).await;
@@ -348,6 +357,15 @@ fn parse_endpoint(endpoint: &str) -> Result<Url> {
     endpoint
         .parse::<Url>()
         .map_err(|err| AppError::Other(anyhow::anyhow!("update endpoint is invalid: {err}")))
+}
+
+fn is_update_endpoint_configured() -> bool {
+    let raw = std::env::var(STABLE_ENDPOINT_ENV).ok();
+    has_non_empty_endpoint(raw.as_deref())
+}
+
+fn has_non_empty_endpoint(value: Option<&str>) -> bool {
+    value.is_some_and(|endpoint| !endpoint.trim().is_empty())
 }
 
 fn should_auto_check(app: &AppHandle) -> bool {
@@ -517,5 +535,13 @@ mod tests {
                 "https://example.com/update?channel=stable",
             ]
         );
+    }
+
+    #[test]
+    fn configured_update_endpoint_requires_non_empty_value() {
+        assert!(!has_non_empty_endpoint(None));
+        assert!(!has_non_empty_endpoint(Some("")));
+        assert!(!has_non_empty_endpoint(Some("   ")));
+        assert!(has_non_empty_endpoint(Some("https://example.com/update")));
     }
 }

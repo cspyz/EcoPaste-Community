@@ -25,7 +25,8 @@ use crate::settings::Language;
 use crate::window::lifecycle;
 
 use super::clipboard_item::{
-    ClipboardItemMenuRequest, ClipboardMenuAction, ClipboardMenuGroup, ACTION_GROUPS,
+    transform_submenu_entries, ClipboardItemMenuRequest, ClipboardMenuAction, ClipboardMenuGroup,
+    ACTION_GROUPS, UNGROUPED_MENU_ID,
 };
 
 pub const CONTEXT_MENU_WINDOW_LABEL: &str = "context-menu";
@@ -235,7 +236,7 @@ fn build_groups(
                     action: *a,
                     label: a.label(lang, is_favorite, is_pinned, has_note).into(),
                     accelerator: a.accelerator().map(String::from),
-                    groups: build_group_items(*a, clipboard_groups, current_group_id),
+                    groups: build_submenu_items(*a, clipboard_groups, current_group_id, lang),
                 })
                 .collect::<Vec<_>>()
         })
@@ -243,23 +244,47 @@ fn build_groups(
         .collect()
 }
 
-fn build_group_items(
+fn build_submenu_items(
     action: ClipboardMenuAction,
     clipboard_groups: &[ClipboardMenuGroup],
     current_group_id: Option<&str>,
+    lang: Language,
 ) -> Vec<ContextSubmenuGroupInput> {
-    if action != ClipboardMenuAction::MoveToGroup {
-        return Vec::new();
-    }
+    match action {
+        ClipboardMenuAction::TransformText => transform_submenu_entries(lang)
+            .into_iter()
+            .map(|(mode, title)| ContextSubmenuGroupInput {
+                checked: false,
+                id: mode.to_owned(),
+                label: title.to_owned(),
+            })
+            .collect(),
+        ClipboardMenuAction::MoveToGroup => {
+            let mut items: Vec<ContextSubmenuGroupInput> = clipboard_groups
+                .iter()
+                .map(|group| ContextSubmenuGroupInput {
+                    checked: current_group_id == Some(group.id.as_str()),
+                    id: group.id.clone(),
+                    label: group.name.clone(),
+                })
+                .collect();
 
-    clipboard_groups
-        .iter()
-        .map(|group| ContextSubmenuGroupInput {
-            checked: current_group_id == Some(group.id.as_str()),
-            id: group.id.clone(),
-            label: group.name.clone(),
-        })
-        .collect()
+            if current_group_id.is_some() && !clipboard_groups.is_empty() {
+                items.push(ContextSubmenuGroupInput {
+                    checked: false,
+                    id: UNGROUPED_MENU_ID.to_owned(),
+                    label: crate::i18n::clipboard_menu::label(
+                        lang,
+                        crate::i18n::clipboard_menu::Key::RemoveFromGroup,
+                    )
+                    .to_owned(),
+                });
+            }
+
+            items
+        }
+        _ => Vec::new(),
+    }
 }
 
 fn compute_size(groups: &[Vec<ContextMenuItemPayload>]) -> (u32, u32) {

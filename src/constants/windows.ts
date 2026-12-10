@@ -15,6 +15,10 @@ export const WINDOW_LABEL = {
    */
   CONTEXT_SUBMENU: "context-submenu",
   /**
+   * Standalone interactive image viewer window.
+   */
+  IMAGE_VIEWER: "image-viewer",
+  /**
    * 首次启动引导窗口。
    */
   ONBOARDING: "onboarding",

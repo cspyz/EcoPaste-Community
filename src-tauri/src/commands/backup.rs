@@ -84,3 +84,39 @@ pub async fn import_history_backup(
 ) -> Result<ImportHistoryBackupResult> {
     crate::backup::import_history_backup(&app, &db, input, options).await
 }
+
+/// 立即执行一次自动备份（并按保留份数上限清理旧自动备份）。
+#[tauri::command]
+pub async fn run_auto_backup_now(
+    app: AppHandle,
+    db: tauri::State<'_, DatabaseState>,
+) -> Result<String> {
+    let pool = db.pool().await;
+    let path = crate::backup::scheduler::run_auto_backup_now(&app, &pool).await?;
+    path.to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| anyhow::anyhow!("auto backup path is not valid utf-8").into())
+}
+
+/// 在系统文件管理器中打开当前生效的自动备份目录（目录不存在时自动创建）。
+#[tauri::command]
+pub async fn open_auto_backup_directory(app: AppHandle) -> Result<String> {
+    use anyhow::Context;
+    use tauri::Manager;
+    use tauri_plugin_opener::OpenerExt;
+
+    let configured = app
+        .try_state::<crate::settings::SettingsStore>()
+        .map(|s| s.snapshot().clipboard.auto_backup.target_dir);
+    let dir = crate::backup::scheduler::resolve_auto_backup_dir(&app, configured.as_deref())?;
+    std::fs::create_dir_all(&dir)
+        .with_context(|| format!("failed to create auto-backup directory {dir:?}"))?;
+    let dir_str = dir
+        .to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| anyhow::anyhow!("auto backup dir path is not valid utf-8"))?;
+    app.opener()
+        .open_path(&dir_str, None::<&str>)
+        .map_err(|err| anyhow::anyhow!("open auto backup dir failed: {err}"))?;
+    Ok(dir_str)
+}

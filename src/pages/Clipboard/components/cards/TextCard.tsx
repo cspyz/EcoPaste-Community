@@ -1,10 +1,12 @@
 import type { CSSProperties, FC, MouseEvent } from "react";
 import { useSnapshot } from "valtio";
+import { copyPlainTextToClipboard } from "@/commands";
 import Highlight from "@/components/Highlight";
 import { clipboardViewState } from "@/stores/clipboardView";
 import { settingsState } from "@/stores/settings";
 import type { ClipboardItem } from "@/types/clipboard";
 import { cn } from "@/utils/cn";
+import { parseCssColorToFormats } from "@/utils/color";
 
 interface TextCardProps extends ClipboardItem {
   /**
@@ -22,26 +24,79 @@ interface TextCardProps extends ClipboardItem {
  * 子类型（HTML/RTF/URL/Email/Color/Path）以小 Tag 提示。
  */
 const TextCard: FC<TextCardProps> = (props) => {
-  const { summary, subKind, colorPreview, isLinkActive, onOpenLink } = props;
-  const { keyword } = useSnapshot(clipboardViewState);
+  const {
+    summary,
+    subKind,
+    colorPreview,
+    isSensitive,
+    isLinkActive,
+    onOpenLink,
+  } = props;
+  const { keyword, searchRegex } = useSnapshot(clipboardViewState);
   const { clipboard } = useSnapshot(settingsState);
   const textMaxLines = clipboard.display.textMaxLines;
+  const effectiveKeyword =
+    isSensitive && clipboard.sensitive.redactSecrets ? "" : keyword;
   const lineClampClass = textLineClampClass(textMaxLines);
   const isOpenableLink =
     isLinkActive && (subKind === "url" || subKind === "email");
+
+  const handleCopyColorFormat = async (
+    event: MouseEvent<HTMLButtonElement>,
+    value: string,
+  ) => {
+    event.preventDefault();
+    event.stopPropagation();
+    await copyPlainTextToClipboard(value);
+  };
 
   if (subKind === "color" && colorPreview) {
     const style: CSSProperties = {
       background: colorPreview,
     };
+    const formats = parseCssColorToFormats(colorPreview);
 
     return (
-      <div className="flex items-center gap-2 text-sm">
-        <span
-          className="size-4.5 shrink-0 rounded-1 border border-ant-border-secondary"
-          style={style}
-        />
-        <span className="font-mono leading-5">{colorPreview}</span>
+      <div className="flex flex-col gap-1.5">
+        <div className="flex items-center gap-2 text-sm">
+          <span
+            className="size-4.5 shrink-0 rounded-1 border border-ant-border-secondary"
+            style={style}
+          />
+          <span className="truncate font-mono leading-5">{colorPreview}</span>
+        </div>
+
+        {formats ? (
+          <div className="flex flex-wrap items-center gap-1">
+            {(
+              [
+                { label: "HEX", value: formats.hex },
+                { label: "RGB", value: formats.rgb },
+                { label: "HSL", value: formats.hsl },
+              ] as const
+            ).map((entry) => {
+              return (
+                <button
+                  className="cursor-pointer rounded-1 border border-ant-border-secondary bg-ant-fill-quaternary px-1.5 py-0.5 font-mono text-[10px] text-ant-secondary transition-colors hover:border-ant-primary hover:text-ant-primary"
+                  key={entry.label}
+                  onClick={(event) => {
+                    void handleCopyColorFormat(event, entry.value);
+                  }}
+                  onMouseDown={(event) => {
+                    event.stopPropagation();
+                  }}
+                  onPointerDown={(event) => {
+                    event.stopPropagation();
+                  }}
+                  title={entry.value}
+                  type="button"
+                >
+                  {entry.label}
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
       </div>
     );
   }
@@ -69,14 +124,22 @@ const TextCard: FC<TextCardProps> = (props) => {
         onMouseDown={handleLinkMouseDown}
         type="button"
       >
-        <Highlight keyword={keyword} text={summary ?? ""} />
+        <Highlight
+          isRegex={searchRegex}
+          keyword={effectiveKeyword}
+          text={summary ?? ""}
+        />
       </button>
     );
   }
 
   return (
     <div className={cn("whitespace-pre-wrap", lineClampClass)}>
-      <Highlight keyword={keyword} text={summary ?? ""} />
+      <Highlight
+        isRegex={searchRegex}
+        keyword={effectiveKeyword}
+        text={summary ?? ""}
+      />
     </div>
   );
 };

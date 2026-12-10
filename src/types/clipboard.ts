@@ -24,6 +24,12 @@ export type ClipboardAction =
   | "pasteAsPlainText"
   | "pasteAsPath"
   | "copy"
+  | "editText"
+  | "transformText"
+  | "showQrCode"
+  | "viewImage"
+  | "ocrImage"
+  | "decodeQr"
   | "saveImage"
   | "openLink"
   | "sendEmail"
@@ -118,6 +124,7 @@ export interface ClipboardGroupRecord {
   icon: ClipboardGroupIcon;
   isHidden: boolean;
   sortOrder: number;
+  itemCount: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -128,14 +135,21 @@ export interface ClipboardGroupInput {
   isHidden: boolean;
 }
 
+export type ClipboardDateRange = "today" | "last7Days" | "last30Days";
+
 export interface ClipboardItemQuery {
   kind?: ClipboardKind;
   groupId?: string;
+  ungroupedOnly?: boolean;
+  sourceAppId?: string;
+  dateRange?: ClipboardDateRange;
+  hasNote?: boolean;
   favorite?: boolean;
   pinned?: boolean;
   /** 列表顶部 Tab；Rust 侧翻译成 kind / favorite，前端不再手动映射。 */
   group?: ClipboardGroup;
   keyword?: string;
+  regex?: boolean;
   sort?: ClipboardItemSort;
   limit?: number;
   offset?: number;
@@ -151,10 +165,141 @@ export interface ClipboardItemPage {
   hasMore: boolean;
 }
 
+export interface ClipboardItemSelectionEntry {
+  id: string;
+  isFavorite: boolean;
+  isPinned: boolean;
+  kind: ClipboardKind;
+  isSensitive: boolean;
+  isImage: boolean;
+}
+
+export interface TrashedClipboardItem {
+  id: string;
+  kind: ClipboardKind;
+  subKind: ClipboardSubKind | null;
+  content: string;
+  summary: string | null;
+  size: number | null;
+  width: number | null;
+  height: number | null;
+  isSensitive: boolean;
+  note: string | null;
+  deletedAt: string;
+  sourceAppName?: string | null;
+  imageThumbnailPath?: string | null;
+  displayDeletedAt: string;
+}
+
+export interface TrashedClipboardItemPage {
+  list: TrashedClipboardItem[];
+  total: number;
+}
+
 /**
  * 备注更新结果：Rust 归一化后的 note + 是否触发 auto-favorite。
  */
 export interface UpdateNoteResult {
   note: string | null;
   autoFavorited: boolean;
+}
+
+/**
+ * 独立图片查看器窗口专用数据模型。
+ */
+export interface ImageViewerPayload {
+  displayCreatedAt: string;
+  fileName: string;
+  groupId?: string | null;
+  height: number | null;
+  id: string;
+  imageExists: boolean;
+  imagePath: string;
+  isFavorite: boolean;
+  isPinned: boolean;
+  kind: ClipboardKind;
+  note?: string | null;
+  size: number | null;
+  sourceAppName: string | null;
+  width: number | null;
+}
+
+export type TextTransformKind =
+  | "trimWhitespace"
+  | "collapseBlankLines"
+  | "toUpperCase"
+  | "toLowerCase"
+  | "jsonPretty"
+  | "jsonMinify"
+  | "urlEncode"
+  | "urlDecode"
+  | "base64Encode"
+  | "base64Decode"
+  | "dedupeLines"
+  | "sortLinesAsc"
+  | "sortLinesDesc"
+  | "extractUrls"
+  | "extractIps"
+  | "extractEmails"
+  | "stripHtmlMarkdown";
+
+export type StitchDirection = "vertical" | "horizontal";
+
+export type ImageExportFormat = "png" | "jpg" | "webp";
+
+export type TextExportFormat = "markdown" | "plainText";
+
+export interface TextExportSummary {
+  path: string;
+  exportedCount: number;
+}
+
+export type ImageCropMode = "copy" | "saveAsNew" | "exportFile";
+
+export interface ImageCropRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface ImageCropResult {
+  itemId?: string | null;
+  path?: string | null;
+  width: number;
+  height: number;
+}
+
+export interface ListenStatusPayload {
+  isPaused: boolean;
+  pausedUntil: number | null;
+}
+
+export interface PasteStackPreviewItem {
+  id: string;
+  kind: ClipboardKind;
+  label: string;
+  isSensitive: boolean;
+}
+
+export interface PasteStackSnapshot {
+  enabled: boolean;
+  fifo: boolean;
+  count: number;
+  items: string[];
+  previews?: PasteStackPreviewItem[];
+}
+
+export interface StorageCleanupScan {
+  missingFilesCount: number;
+  largeImagesCount: number;
+  largeImagesTotalBytes: number;
+  orphanFilesCount: number;
+  orphanFilesTotalBytes: number;
+}
+
+export interface CompressImagesResult {
+  processed: number;
+  compressed: number;
+  savedBytes: number;
 }

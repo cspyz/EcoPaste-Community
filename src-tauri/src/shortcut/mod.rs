@@ -127,9 +127,12 @@ pub fn apply(app: &AppHandle, shortcuts: &Shortcuts) -> Result<()> {
         return Ok(());
     }
 
-    let desired: [(&'static str, &str); 2] = [
+    let desired: [(&'static str, &str); 5] = [
         ("open_clipboard", &shortcuts.open_clipboard),
         ("open_preference", &shortcuts.open_preference),
+        ("paste_plain_global", &shortcuts.paste_plain_global),
+        ("toggle_listen", &shortcuts.toggle_listen),
+        ("paste_stack_next", &shortcuts.paste_stack_next),
     ];
 
     #[cfg(target_os = "windows")]
@@ -246,12 +249,123 @@ fn handle_event(app: &AppHandle, action: &'static str, event: ShortcutEvent) {
     if !matches!(event.state(), ShortcutState::Pressed) {
         return;
     }
-    let label = match action {
-        "open_clipboard" => CLIPBOARD_WINDOW_LABEL,
-        "open_preference" => PREFERENCE_WINDOW_LABEL,
-        _ => return,
-    };
-    if let Err(err) = window::toggle_window(app, label) {
-        log::warn!("toggle window via shortcut {action} failed: {err}");
+
+    match action {
+        "open_clipboard" => {
+            if let Err(err) = window::toggle_window(app, CLIPBOARD_WINDOW_LABEL) {
+                log::warn!("toggle window via shortcut {action} failed: {err}");
+            }
+        }
+        "open_preference" => {
+            if let Err(err) = window::toggle_window(app, PREFERENCE_WINDOW_LABEL) {
+                log::warn!("toggle window via shortcut {action} failed: {err}");
+            }
+        }
+        "toggle_listen" => {
+            if let Some(pause) = app.try_state::<crate::clipboard::WatcherPause>() {
+                if pause.is_paused() {
+                    pause.resume(app);
+                } else {
+                    pause.pause_indefinitely(app);
+                }
+            }
+        }
+        "paste_plain_global" => {
+            let app_handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut text_opt: Option<String> = {
+                    let cap = crate::settings::Capture {
+                        text: true,
+                        html: true,
+                        rtf: true,
+                        image: false,
+                        files: false,
+                        ..Default::default()
+                    };
+                    crate::clipboard::ClipboardReader::new()
+                        .ok()
+                        .and_then(|reader| reader.read_with_capture(&cap).ok().flatten())
+                        .and_then(|payload| match payload {
+                            crate::clipboard::ClipboardPayload::Text(t) => Some(t.text),
+                            _ => None,
+                        })
+                        .filter(|t| !t.is_empty())
+                };
+                if text_opt.is_none() {
+                    if let Some(db) = app_handle.try_state::<crate::db::DatabaseState>() {
+                        let pool = db.pool().await;
+                        text_opt = sqlx::query_scalar::<_, String>(
+                            "SELECT COALESCE(search_text, content) FROM clipboard_items \
+                             WHERE kind = 'text' AND deleted_at IS NULL \
+                             ORDER BY updated_at DESC, created_at DESC LIMIT 1",
+                        )
+                        .fetch_optional(&pool)
+                        .await
+                        .ok()
+                        .flatten();
+                    }
+                }
+                let Some(text) = text_opt.filter(|t| !t.is_empty()) else {
+                    return;
+                };
+                if let Some(guard) =
+                    app_handle.try_state::<std::sync::Arc<crate::clipboard::WritebackGuard>>()
+                {
+                    if let Err(err) = crate::clipboard::write_plain_text_to_clipboard_with_mode(
+                        guard.inner().as_ref(),
+                        &text,
+                        true,
+                    ) {
+                        log::warn!("paste_plain_global write failed: {err}");
+                        return;
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(45)).await;
+                if let Err(err) = crate::keystroke::simulate_paste() {
+                    log::warn!("paste_plain_global simulate_paste failed: {err}");
+                }
+            });
+        }
+        "paste_stack_next" => {
+            let app_handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let (Some(db), Some(stack), Some(store), Some(guard)) = (
+                    app_handle.try_state::<crate::db::DatabaseState>(),
+                    app_handle.try_state::<crate::clipboard::PasteStackState>(),
+                    app_handle.try_state::<crate::clipboard::ImageStore>(),
+                    app_handle.try_state::<std::sync::Arc<crate::clipboard::WritebackGuard>>(),
+                ) else {
+                    return;
+                };
+                let pool = db.pool().await;
+                let Ok((item_opt, snapshot)) =
+                    crate::clipboard::pop_next_existing_item(stack.inner(), &pool).await
+                else {
+                    return;
+                };
+                crate::clipboard::emit_paste_stack_updated(&app_handle, &snapshot);
+                let Some(item) = item_opt else {
+                    return;
+                };
+                let plain = app_handle
+                    .try_state::<crate::settings::SettingsStore>()
+                    .is_some_and(|s| s.snapshot().clipboard.content.paste_plain);
+                if let Err(err) = crate::clipboard::write_to_clipboard(
+                    store.inner(),
+                    guard.inner().as_ref(),
+                    &item,
+                    plain,
+                ) {
+                    log::warn!("paste_stack_next write failed: {err}");
+                    return;
+                }
+                let _ = crate::db::items::increment_item_use_count(&pool, &item.id).await;
+                tokio::time::sleep(std::time::Duration::from_millis(45)).await;
+                if let Err(err) = crate::keystroke::simulate_paste() {
+                    log::warn!("paste_stack_next simulate_paste failed: {err}");
+                }
+            });
+        }
+        _ => {}
     }
 }

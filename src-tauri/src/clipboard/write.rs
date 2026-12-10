@@ -31,6 +31,7 @@ pub fn write_to_clipboard(
     item: &ClipboardItem,
     plain: bool,
 ) -> Result<()> {
+    let _scope = guard.begin_writeback(true);
     let ctx = ClipboardContext::new().map_err(clip_err)?;
 
     match item.kind {
@@ -40,6 +41,36 @@ pub fn write_to_clipboard(
         ClipboardKind::Files if plain => write_files_as_text(&ctx, guard, item)?,
         ClipboardKind::Files => write_files(&ctx, guard, item)?,
     }
+    Ok(())
+}
+
+/// 把任意纯文本字符串写入系统剪贴板并登记回环抑制（派生复制默认按 `is_replay = false`）。
+pub fn write_plain_text_to_clipboard(guard: &WritebackGuard, text: &str) -> Result<()> {
+    write_plain_text_to_clipboard_with_mode(guard, text, false)
+}
+
+/// 把纯文本写入系统剪贴板，`is_replay = true` 表示复用既有内容（即使开启记录软件内复制也防重）。
+pub fn write_plain_text_to_clipboard_with_mode(
+    guard: &WritebackGuard,
+    text: &str,
+    is_replay: bool,
+) -> Result<()> {
+    let _scope = guard.begin_writeback(is_replay);
+    let ctx = ClipboardContext::new().map_err(clip_err)?;
+    guard.suppress_with_kind(content_hash(ClipboardKind::Text, text), is_replay);
+    ctx.set_text(text.to_owned()).map_err(clip_err)?;
+    Ok(())
+}
+
+/// 把任意 PNG 字节直接写入系统剪贴板并登记回环抑制（例如图片裁切 / 打码标注后复制）。
+pub fn write_image_bytes_to_clipboard(guard: &WritebackGuard, png_bytes: &[u8]) -> Result<()> {
+    let _scope = guard.begin_writeback(false);
+    let digest = blake3::hash(png_bytes).to_hex().to_string();
+    let file_name = format!("{digest}.png");
+    let ctx = ClipboardContext::new().map_err(clip_err)?;
+    let image = RustImageData::from_bytes(png_bytes).map_err(clip_err)?;
+    guard.suppress_with_kind(content_hash(ClipboardKind::Image, &file_name), false);
+    ctx.set_image(image).map_err(clip_err)?;
     Ok(())
 }
 

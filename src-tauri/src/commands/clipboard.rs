@@ -1,27 +1,44 @@
 //! 剪贴板相关命令：手动重新读取、解析图片路径。供前端按需触发。
 
-use std::collections::HashMap;
-use std::path::Path;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 use chrono::{DateTime, Datelike, Local, Utc};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::clipboard::{
-    add_app_from_path, build_item_with_settings, delete_unreferenced_apps, detect_frontmost,
-    materialize_source, persist_and_notify, refresh_running_apps, sanitize_css_color, AppIconStore,
-    AppsRegistry, ClipboardReader, FileIconStore, ImageStore, WritebackGuard,
+    add_app_from_path, build_item_with_settings, decode_image_to_rgba, decode_qr_from_image,
+    delete_unreferenced_apps, detect_frontmost, encode_dynamic_image_best_png,
+    enrich_paste_stack_snapshot, export_group_media_to_dir_with_options,
+    export_group_texts_to_file, is_authorized_export_path, match_auto_group_rule,
+    materialize_source, persist_and_notify, recognize_image_text, refresh_running_apps,
+    register_exported_dir, remember_export_parent_dir, resolve_export_initial_dir,
+    sanitize_css_color, single_image_file_path, validate_image_file_name,
+    write_image_bytes_to_clipboard, write_plain_text_to_clipboard,
+    write_plain_text_to_clipboard_with_mode, AppIconStore, AppsRegistry, ClipboardReader,
+    FileIconStore, ImagePayload, ImageStore, ListenStatusPayload, PasteStackSnapshot,
+    PasteStackState, SaveClipboardGroupResult, SaveClipboardGroupStatus, TextExportFormat,
+    TextExportSummary, WatcherPause, WritebackGuard,
 };
 use crate::core::{AppError, Result};
 use crate::db::items::{
-    clear_items, find_item_by_id, find_item_for_list_by_id, increment_item_use_count,
+    clear_items, content_hash, count_trashed_items, empty_trash, find_item_by_id,
+    find_item_for_list_by_id, increment_item_use_count, list_active_items_for_auto_group,
+    list_item_selection_entries, list_items_by_ids, list_media_items_by_ids,
+    list_text_items_by_ids, list_trashed_items, list_viewable_image_candidates,
+    purge_trashed_items, restore_deleted_items, set_items_favorite, soft_delete_item,
+    soft_delete_items, unreferenced_image_files, update_item_compressed_image, update_item_content,
+    update_items_group, UpdateItemContentInput,
 };
 use crate::db::models::{
     ClipboardAction, ClipboardApp, ClipboardGroup, ClipboardItem, ClipboardItemPage,
-    ClipboardItemQuery, ClipboardKind, ClipboardSubKind, FileEntry, Platform,
+    ClipboardItemQuery, ClipboardItemSelectionEntry, ClipboardItemSort, ClipboardKind,
+    ClipboardSubKind, FileEntry, FilesPreviewKind, Platform, TrashedClipboardItemPage,
 };
 use crate::db::DatabaseState;
 use crate::settings::SettingsStore;
@@ -207,13 +224,8 @@ pub async fn save_clipboard_image_to_file(
             crate::i18n::clipboard_menu::Key::SaveImage,
         ));
 
-    match app.path().download_dir() {
-        Ok(download_dir) => {
-            dialog = dialog.set_directory(download_dir);
-        }
-        Err(err) => {
-            log::warn!("resolve download directory for image save failed: {err}");
-        }
+    if let Some(initial_dir) = resolve_export_initial_dir(&app) {
+        dialog = dialog.set_directory(initial_dir);
     }
 
     let Some(target_path) = dialog.blocking_save_file() else {
@@ -230,6 +242,11 @@ pub async fn save_clipboard_image_to_file(
         .await
         .map_err(|err| AppError::Clipboard(format!("save image task join failed: {err}")))?
         .map_err(|err| AppError::Clipboard(format!("save image failed: {err}")))?;
+
+    if let Some(parent) = target.parent() {
+        remember_export_parent_dir(&app, parent);
+        register_exported_dir(parent);
+    }
 
     target
         .to_str()
@@ -725,17 +742,21 @@ fn preview_text(item: &ClipboardItem, redact_sensitive: bool) -> String {
 /// 今天 → `HH:mm:ss`，今年内 → `MM-DD HH:mm`，跨年 → `YYYY-MM-DD HH:mm`。
 /// `now` 由调用方在批处理外取一次，避免列表内逐条 syscall。
 fn attach_display_created_at(item: &mut ClipboardItem, now: &chrono::DateTime<Local>) {
-    let local = item.created_at.with_timezone(&Local);
+    item.display_created_at = format_display_timestamp(item.created_at, now);
+}
+
+fn format_display_timestamp(ts: DateTime<Utc>, now: &chrono::DateTime<Local>) -> String {
+    let local = ts.with_timezone(&Local);
     let today = now.date_naive() == local.date_naive();
     let same_year = now.year() == local.year();
 
-    item.display_created_at = if today {
+    if today {
         local.format("%H:%M").to_string()
     } else if same_year {
         local.format("%m-%d %H:%M").to_string()
     } else {
         local.format("%Y-%m-%d %H:%M").to_string()
-    };
+    }
 }
 
 /// 按 `kind` / `sub_kind` 计算右键菜单可用动作，按建议展示顺序返回。
@@ -753,6 +774,19 @@ fn compute_available_actions(item: &ClipboardItem) -> Vec<ClipboardAction> {
     }
 
     actions.push(ClipboardAction::Copy);
+    if item.kind == ClipboardKind::Text && !item.is_sensitive {
+        actions.push(ClipboardAction::EditText);
+        actions.push(ClipboardAction::TransformText);
+        actions.push(ClipboardAction::ShowQrCode);
+    }
+    let is_viewable_image = item.kind == ClipboardKind::Image
+        || item.files_preview_kind == Some(FilesPreviewKind::ImagePreview);
+    if is_viewable_image {
+        actions.push(ClipboardAction::ViewImage);
+        #[cfg(target_os = "windows")]
+        actions.push(ClipboardAction::OcrImage);
+        actions.push(ClipboardAction::DecodeQr);
+    }
     if item.kind == ClipboardKind::Image {
         actions.push(ClipboardAction::SaveImage);
     }
@@ -1081,6 +1115,21 @@ pub async fn list_clipboard_apps(
     crate::db::apps::list_apps_by_ids(&pool, &ids).await
 }
 
+/// 列出已有剪贴板记录实际引用过的来源应用，供主列表来源筛选使用。
+#[tauri::command]
+pub async fn list_clipboard_source_apps(
+    app_icon_store: State<'_, AppIconStore>,
+    db: State<'_, DatabaseState>,
+) -> Result<Vec<ClipboardAppView>> {
+    let pool = db.pool().await;
+    let apps = crate::db::apps::list_referenced_apps(&pool).await?;
+
+    Ok(apps
+        .into_iter()
+        .map(|app| build_clipboard_app_view(&app_icon_store, app))
+        .collect())
+}
+
 /// 列出可过滤应用：DB 已知应用加上本次运行中枚举到的临时应用。
 #[tauri::command]
 pub async fn list_all_apps(
@@ -1234,6 +1283,7 @@ pub async fn create_clipboard_group(
         icon,
         is_hidden: input.is_hidden,
         sort_order: crate::db::groups::next_group_sort_order(&pool).await?,
+        item_count: 0,
         created_at: now,
         updated_at: now,
     };
@@ -1292,6 +1342,279 @@ pub async fn delete_clipboard_group(
     Ok(())
 }
 
+/// 将自定义分组内的图片和文件记录导出到用户选择的本地目录下的同名子文件夹。
+#[tauri::command]
+pub async fn save_clipboard_group_to_local(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+    store: State<'_, ImageStore>,
+    id: String,
+) -> Result<SaveClipboardGroupResult> {
+    let lang = crate::i18n::current_language(&app);
+    let pool = db.pool().await;
+
+    let Some(group) = crate::db::groups::find_group_by_id(&pool, &id).await? else {
+        return Err(AppError::Clipboard(
+            crate::i18n::commands::label(lang, crate::i18n::commands::Key::ClipboardGroupNotFound)
+                .to_owned(),
+        ));
+    };
+
+    let sort = app
+        .state::<SettingsStore>()
+        .snapshot()
+        .clipboard
+        .content
+        .sort;
+    let items = crate::db::items::list_group_media_items(&pool, &id, sort).await?;
+    if items.is_empty() {
+        return Ok(SaveClipboardGroupResult::empty());
+    }
+
+    let _auto_hide_guard = ClipboardAutoHideSuspendGuard::new();
+    let mut dialog = app
+        .dialog()
+        .file()
+        .set_can_create_directories(true)
+        .set_title(crate::i18n::commands::label(
+            lang,
+            crate::i18n::commands::Key::SaveGroupDialogTitle,
+        ));
+
+    if let Some(initial_dir) = resolve_export_initial_dir(&app) {
+        dialog = dialog.set_directory(initial_dir);
+    }
+
+    let Some(target_dir) = dialog.blocking_pick_folder() else {
+        return Ok(SaveClipboardGroupResult::cancelled());
+    };
+
+    let target_parent = target_dir
+        .into_path()
+        .map_err(|err| AppError::Clipboard(format!("save path is invalid: {err}")))?;
+    remember_export_parent_dir(&app, &target_parent);
+
+    let group_name = group.name;
+    let store_for_export = store.inner().clone();
+    let use_note_as_filename = app
+        .state::<SettingsStore>()
+        .snapshot()
+        .clipboard
+        .content
+        .export_use_note_as_filename;
+
+    let summary = tauri::async_runtime::spawn_blocking(move || {
+        export_group_media_to_dir_with_options(
+            &group_name,
+            &items,
+            &store_for_export,
+            &target_parent,
+            use_note_as_filename,
+        )
+    })
+    .await
+    .map_err(|err| AppError::Clipboard(format!("save group task join failed: {err}")))??;
+
+    if summary.exported_images == 0 && summary.exported_files == 0 {
+        return Err(AppError::Clipboard(
+            crate::i18n::commands::label(
+                lang,
+                crate::i18n::commands::Key::GroupExportSourcesMissing,
+            )
+            .to_owned(),
+        ));
+    }
+
+    let exported_dir = summary
+        .path
+        .as_deref()
+        .ok_or_else(|| AppError::Clipboard("export path missing".to_owned()))?;
+    register_exported_dir(exported_dir);
+
+    let export_path = exported_dir
+        .to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| AppError::Clipboard("save path is not valid utf-8".to_owned()))?;
+
+    Ok(SaveClipboardGroupResult {
+        status: SaveClipboardGroupStatus::Saved,
+        path: Some(export_path),
+        exported_images: summary.exported_images,
+        exported_files: summary.exported_files,
+        skipped_count: summary.skipped_count,
+    })
+}
+
+/// 将多选勾选记录中的图片和文件导出到用户选择的本地文件夹。
+#[tauri::command]
+pub async fn save_clipboard_items_to_local(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+    store: State<'_, ImageStore>,
+    ids: Vec<String>,
+    sort: Option<ClipboardItemSort>,
+) -> Result<SaveClipboardGroupResult> {
+    if ids.is_empty() {
+        return Ok(SaveClipboardGroupResult::empty());
+    }
+
+    let lang = crate::i18n::current_language(&app);
+    let pool = db.pool().await;
+    let effective_sort = sort.unwrap_or_else(|| {
+        app.state::<SettingsStore>()
+            .snapshot()
+            .clipboard
+            .content
+            .sort
+    });
+    let items = list_media_items_by_ids(&pool, &ids, effective_sort).await?;
+    if items.is_empty() {
+        return Ok(SaveClipboardGroupResult::empty());
+    }
+
+    let _auto_hide_guard = ClipboardAutoHideSuspendGuard::new();
+    let mut dialog = app
+        .dialog()
+        .file()
+        .set_can_create_directories(true)
+        .set_title(crate::i18n::commands::label(
+            lang,
+            crate::i18n::commands::Key::SaveGroupDialogTitle,
+        ));
+
+    if let Some(initial_dir) = resolve_export_initial_dir(&app) {
+        dialog = dialog.set_directory(initial_dir);
+    }
+
+    let Some(target_dir) = dialog.blocking_pick_folder() else {
+        return Ok(SaveClipboardGroupResult::cancelled());
+    };
+
+    let target_parent = target_dir
+        .into_path()
+        .map_err(|err| AppError::Clipboard(format!("save path is invalid: {err}")))?;
+    remember_export_parent_dir(&app, &target_parent);
+
+    let folder_name = format!("EcoPaste-{}", Local::now().format("%Y%m%d-%H%M%S"));
+    let store_for_export = store.inner().clone();
+    let use_note_as_filename = app
+        .state::<SettingsStore>()
+        .snapshot()
+        .clipboard
+        .content
+        .export_use_note_as_filename;
+
+    let summary = tauri::async_runtime::spawn_blocking(move || {
+        export_group_media_to_dir_with_options(
+            &folder_name,
+            &items,
+            &store_for_export,
+            &target_parent,
+            use_note_as_filename,
+        )
+    })
+    .await
+    .map_err(|err| AppError::Clipboard(format!("save items task join failed: {err}")))??;
+
+    if summary.exported_images == 0 && summary.exported_files == 0 {
+        return Err(AppError::Clipboard(
+            crate::i18n::commands::label(
+                lang,
+                crate::i18n::commands::Key::SelectedExportSourcesMissing,
+            )
+            .to_owned(),
+        ));
+    }
+
+    let exported_dir = summary
+        .path
+        .as_deref()
+        .ok_or_else(|| AppError::Clipboard("export path missing".to_owned()))?;
+    register_exported_dir(exported_dir);
+
+    let export_path = exported_dir
+        .to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| AppError::Clipboard("save path is not valid utf-8".to_owned()))?;
+
+    Ok(SaveClipboardGroupResult {
+        status: SaveClipboardGroupStatus::Saved,
+        path: Some(export_path),
+        exported_images: summary.exported_images,
+        exported_files: summary.exported_files,
+        skipped_count: summary.skipped_count,
+    })
+}
+
+/// 打开本次会话中实际导出过的目录或定位其中的单图文件。
+#[tauri::command]
+pub async fn open_exported_directory(app: AppHandle, path: String) -> Result<()> {
+    use tauri_plugin_opener::OpenerExt;
+
+    let lang = crate::i18n::current_language(&app);
+    let target = Path::new(&path);
+    if !is_authorized_export_path(target) {
+        return Err(AppError::Clipboard(
+            crate::i18n::commands::label(lang, crate::i18n::commands::Key::ExportDirectoryNotFound)
+                .to_owned(),
+        ));
+    }
+
+    if target.is_file() {
+        app.opener()
+            .reveal_item_in_dir(&path)
+            .map_err(|err| AppError::Clipboard(err.to_string()))
+    } else {
+        app.opener()
+            .open_path(&path, None::<&str>)
+            .map_err(|err| AppError::Clipboard(err.to_string()))
+    }
+}
+
+/// 批量将多条剪贴板记录移动到指定自定义分组，或传入空值将其设为未分组；不刷新 `updated_at`。
+#[tauri::command]
+pub async fn update_clipboard_items_group(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+    ids: Vec<String>,
+    group_id: Option<String>,
+) -> Result<u64> {
+    let lang = crate::i18n::current_language(&app);
+    let pool = db.pool().await;
+    let normalized = normalize_optional_group_id(group_id);
+    if let Some(target_id) = normalized.as_deref() {
+        if crate::db::groups::find_group_by_id(&pool, target_id)
+            .await?
+            .is_none()
+        {
+            return Err(AppError::Clipboard(
+                crate::i18n::commands::label(
+                    lang,
+                    crate::i18n::commands::Key::ClipboardGroupNotFound,
+                )
+                .to_owned(),
+            ));
+        }
+    }
+
+    let affected = update_items_group(&pool, &ids, normalized.as_deref()).await?;
+    if affected > 0 {
+        emit_clipboard_groups_updated(&app);
+    }
+    Ok(affected)
+}
+
+/// 批量设置多条剪贴板记录的收藏状态。
+#[tauri::command]
+pub async fn set_clipboard_items_favorite(
+    db: State<'_, DatabaseState>,
+    ids: Vec<String>,
+    is_favorite: bool,
+) -> Result<u64> {
+    let pool = db.pool().await;
+    set_items_favorite(&pool, &ids, is_favorite).await
+}
+
 /// 读取用户通过 Tauri dialog 选择的 SVG 文件内容，供前端作为自定义分组图标保存。
 #[tauri::command]
 pub async fn import_clipboard_group_svg(path: String) -> Result<String> {
@@ -1339,39 +1662,220 @@ pub async fn toggle_clipboard_item_pinned(
     crate::db::items::toggle_item_pinned(&pool, &id).await
 }
 
-/// 删除单条记录（薄封装）。若删的是图片记录，连带删除其落盘文件（原图 + 缩略图）。
-/// 行已删成功，删文件失败仅记日志、不回滚——残留文件最坏占用磁盘，不影响功能。
+/// 轻量查询当前过滤条件下的条目标识与保护状态，供多选全选与跨页范围选择使用。
 #[tauri::command]
-pub async fn delete_clipboard_item(
+pub async fn list_clipboard_item_selection_entries(
     db: State<'_, DatabaseState>,
-    store: State<'_, ImageStore>,
-    id: String,
-) -> Result<()> {
+    query: Option<ClipboardItemQuery>,
+) -> Result<Vec<ClipboardItemSelectionEntry>> {
     let pool = db.pool().await;
-    if let Some(file_name) = crate::db::items::delete_item(&pool, &id).await? {
-        if let Err(err) = store.remove(&file_name) {
-            log::warn!("remove deleted image {file_name} failed: {err}");
+    list_item_selection_entries(&pool, &query.unwrap_or_default()).await
+}
+
+/// 删除单条记录（薄封装）。若删的是图片记录，连带删除其落盘文件（原图 + 缩略图）。
+async fn purge_images_if_unreferenced(
+    pool: &SqlitePool,
+    store: &ImageStore,
+    candidates: &[String],
+) -> Result<()> {
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    let orphan_images = unreferenced_image_files(pool, candidates).await?;
+    for file_name in &orphan_images {
+        if let Err(err) = store.remove(file_name) {
+            log::warn!("remove unreferenced image {file_name} failed: {err}");
         }
     }
     Ok(())
 }
 
-/// 清空全部历史记录，并删除对应图片资源。完成后广播列表刷新事件。
+fn remove_ids_from_paste_stack(app: &AppHandle, stack: &PasteStackState, ids: &[String]) {
+    if ids.is_empty() {
+        return;
+    }
+    let before = stack.snapshot();
+    if before.items.is_empty() {
+        return;
+    }
+    let mut latest = None;
+    for id in ids {
+        latest = Some(stack.remove_item(id));
+    }
+    if let Some(snapshot) = latest {
+        if snapshot.count != before.count {
+            crate::clipboard::emit_paste_stack_updated(app, &snapshot);
+        }
+    }
+}
+
+/// 软删除单条剪贴板记录（移入回收站，保留图片落盘文件等待 7 天后或手动清空时再清理）。
+#[tauri::command]
+pub async fn delete_clipboard_item(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+    stack: State<'_, PasteStackState>,
+    id: String,
+) -> Result<()> {
+    let pool = db.pool().await;
+    if soft_delete_item(&pool, &id).await? {
+        remove_ids_from_paste_stack(&app, stack.inner(), std::slice::from_ref(&id));
+        emit_clipboard_groups_updated(&app);
+    }
+    Ok(())
+}
+
+/// 批量软删除指定 id 列表对应的剪贴板记录（移入回收站）。
+#[tauri::command]
+pub async fn delete_clipboard_items(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+    stack: State<'_, PasteStackState>,
+    ids: Vec<String>,
+) -> Result<u64> {
+    let pool = db.pool().await;
+    let moved = soft_delete_items(&pool, &ids).await?;
+
+    if !moved.is_empty() {
+        remove_ids_from_paste_stack(&app, stack.inner(), &moved);
+        emit_clipboard_groups_updated(&app);
+    }
+
+    Ok(moved.len() as u64)
+}
+
+/// 从回收站还原指定 id 列表条目并广播列表与分组刷新事件。
+#[tauri::command]
+pub async fn restore_clipboard_items(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+    ids: Vec<String>,
+) -> Result<Vec<String>> {
+    let pool = db.pool().await;
+    let restored = restore_deleted_items(&pool, &ids).await?;
+    if !restored.is_empty() {
+        if let Err(err) = app.emit(
+            CLIPBOARD_UPDATED_EVENT,
+            serde_json::json!({
+                "restored": restored.len(),
+            }),
+        ) {
+            log::warn!("emit {CLIPBOARD_UPDATED_EVENT} after restore failed: {err}");
+        }
+        emit_clipboard_groups_updated(&app);
+    }
+    Ok(restored)
+}
+
+/// 分页获取回收站条目列表，并解析缩略图路径、脱敏遮罩与删除时间文案。
+#[tauri::command]
+pub async fn list_trashed_clipboard_items(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+    store: State<'_, ImageStore>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+) -> Result<TrashedClipboardItemPage> {
+    let pool = db.pool().await;
+    let redact_sensitive = app
+        .state::<SettingsStore>()
+        .snapshot()
+        .clipboard
+        .sensitive
+        .redact_secrets;
+    let (mut list, total) =
+        list_trashed_items(&pool, limit.unwrap_or(50), offset.unwrap_or(0)).await?;
+    let now = Local::now();
+
+    for item in &mut list {
+        item.display_deleted_at = format_display_timestamp(item.deleted_at, &now);
+        if redact_sensitive && item.is_sensitive && item.kind == ClipboardKind::Text {
+            item.content = mask_sensitive_text(&item.content);
+            if let Some(summary) = item.summary.as_mut() {
+                *summary = mask_sensitive_text(summary);
+            }
+        }
+        if item.kind == ClipboardKind::Image && validate_image_file_name(&item.content).is_ok() {
+            let thumb = store.thumbnail_path(&item.content);
+            let chosen = if thumb.exists() {
+                thumb
+            } else {
+                store.origin_path(&item.content)
+            };
+            item.image_thumbnail_path = chosen.to_str().map(str::to_owned);
+        }
+    }
+
+    Ok(TrashedClipboardItemPage { list, total })
+}
+
+/// 获取回收站中的条目数量，供 UI 徽标展示。
+#[tauri::command]
+pub async fn count_trashed_clipboard_items(db: State<'_, DatabaseState>) -> Result<i64> {
+    let pool = db.pool().await;
+    count_trashed_items(&pool).await
+}
+
+/// 彻底删除回收站中指定的条目，并在确认无其他引用后删除落盘图片。
+#[tauri::command]
+pub async fn purge_trashed_clipboard_items(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+    store: State<'_, ImageStore>,
+    ids: Vec<String>,
+) -> Result<u64> {
+    let pool = db.pool().await;
+    let outcome = purge_trashed_items(&pool, &ids).await?;
+    purge_images_if_unreferenced(&pool, store.inner(), &outcome.image_files).await?;
+    if outcome.removed > 0 {
+        emit_clipboard_groups_updated(&app);
+    }
+    Ok(outcome.removed)
+}
+
+/// 一键清空回收站内全部条目并清理不再被引用的图片资源。
+#[tauri::command]
+pub async fn empty_clipboard_trash(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+    store: State<'_, ImageStore>,
+) -> Result<u64> {
+    let pool = db.pool().await;
+    let outcome = empty_trash(&pool).await?;
+    purge_images_if_unreferenced(&pool, store.inner(), &outcome.image_files).await?;
+    if outcome.removed > 0 {
+        emit_clipboard_groups_updated(&app);
+    }
+    Ok(outcome.removed)
+}
+
+/// 清空全部活动历史记录，并清理已无引用（包括回收站）的图片资源。完成后广播列表刷新事件。
 #[tauri::command]
 pub async fn clear_clipboard_items(
     app: AppHandle,
     db: State<'_, DatabaseState>,
     store: State<'_, ImageStore>,
+    stack: State<'_, PasteStackState>,
     delete_favorites: bool,
     delete_pinned: bool,
 ) -> Result<u64> {
     let pool = db.pool().await;
     let outcome = clear_items(&pool, delete_favorites, delete_pinned).await?;
+    purge_images_if_unreferenced(&pool, store.inner(), &outcome.image_files).await?;
 
-    for file_name in &outcome.image_files {
-        if let Err(err) = store.remove(file_name) {
-            log::warn!("remove cleared image {file_name} failed: {err}");
-        }
+    let stack_items = stack.snapshot().items;
+    if !stack_items.is_empty() {
+        let surviving: HashSet<String> =
+            list_items_by_ids(&pool, &stack_items, ClipboardItemSort::UpdatedAt)
+                .await?
+                .into_iter()
+                .map(|it| it.id)
+                .collect();
+        let gone: Vec<String> = stack_items
+            .into_iter()
+            .filter(|id| !surviving.contains(id))
+            .collect();
+        remove_ids_from_paste_stack(&app, stack.inner(), &gone);
     }
 
     if let Err(err) = app.emit(
@@ -1381,6 +1885,9 @@ pub async fn clear_clipboard_items(
         }),
     ) {
         log::warn!("emit {CLIPBOARD_UPDATED_EVENT} after clear failed: {err}");
+    }
+    if outcome.removed > 0 {
+        emit_clipboard_groups_updated(&app);
     }
 
     Ok(outcome.removed)
@@ -1436,23 +1943,46 @@ pub async fn update_clipboard_item_note(
     })
 }
 
-/// 更新条目所属分组；分组 id 来自右键菜单的实时分组列表。
+fn normalize_optional_group_id(group_id: Option<String>) -> Option<String> {
+    group_id.and_then(|value| {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_owned())
+        }
+    })
+}
+
+/// 更新条目所属分组；传入空值时移出分组（设为未分组）。
 #[tauri::command]
 pub async fn update_clipboard_item_group(
+    app: AppHandle,
     db: State<'_, DatabaseState>,
     id: String,
-    group_id: String,
+    group_id: Option<String>,
 ) -> Result<()> {
+    let lang = crate::i18n::current_language(&app);
     let pool = db.pool().await;
-    let exists = crate::db::groups::list_groups(&pool)
-        .await?
-        .iter()
-        .any(|group| group.id == group_id);
-    if !exists {
-        return Err(AppError::Clipboard("分组不存在".to_owned()));
+    let normalized = normalize_optional_group_id(group_id);
+    if let Some(target_id) = normalized.as_deref() {
+        if crate::db::groups::find_group_by_id(&pool, target_id)
+            .await?
+            .is_none()
+        {
+            return Err(AppError::Clipboard(
+                crate::i18n::commands::label(
+                    lang,
+                    crate::i18n::commands::Key::ClipboardGroupNotFound,
+                )
+                .to_owned(),
+            ));
+        }
     }
 
-    crate::db::items::update_item_group(&pool, &id, Some(&group_id)).await
+    crate::db::items::update_item_group(&pool, &id, normalized.as_deref()).await?;
+    emit_clipboard_groups_updated(&app);
+    Ok(())
 }
 
 /// 打开条目 URL：按 `id` 取完整 `content`，trim 后用系统默认浏览器/邮件 client 打开。
@@ -1523,20 +2053,1813 @@ pub async fn reveal_clipboard_item(
         .map_err(|err| AppError::Clipboard(err.to_string()))
 }
 
-/// 校验图片文件名：必须是单层 `<name>.png`，不含路径分隔符 / 父目录引用。
-fn validate_image_file_name(file_name: &str) -> Result<()> {
-    let invalid = file_name.is_empty()
-        || file_name.contains('/')
-        || file_name.contains('\\')
-        || file_name.contains("..")
-        || !file_name.ends_with(".png");
+/// 独立图片查看器窗口专用数据模型（兼容 `kind = image` 与单图片 `files` 条目）。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageViewerPayload {
+    pub id: String,
+    pub kind: ClipboardKind,
+    pub image_path: String,
+    pub file_name: String,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub size: Option<i64>,
+    pub is_favorite: bool,
+    pub is_pinned: bool,
+    pub image_exists: bool,
+    pub display_created_at: String,
+    pub source_app_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+}
 
-    if invalid {
+fn resolve_viewable_image_path(
+    item: &ClipboardItem,
+    store: &ImageStore,
+) -> Result<(PathBuf, String)> {
+    match item.kind {
+        ClipboardKind::Image => {
+            validate_image_file_name(&item.content)?;
+            let path = store.origin_path(&item.content);
+            Ok((path, item.content.clone()))
+        }
+        ClipboardKind::Files => {
+            let paths: Vec<&str> = item
+                .content
+                .split('\n')
+                .filter(|line| !line.is_empty())
+                .collect();
+            if paths.len() == 1 && is_image_path(paths[0]) {
+                let path = PathBuf::from(paths[0]);
+                let name = path
+                    .file_name()
+                    .and_then(|value| value.to_str())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| paths[0].to_owned());
+                return Ok((path, name));
+            }
+            Err(AppError::Clipboard(
+                "clipboard item is not a single viewable image".to_owned(),
+            ))
+        }
+        ClipboardKind::Text => Err(AppError::Clipboard(
+            "text item cannot be opened in image viewer".to_owned(),
+        )),
+    }
+}
+
+/// 获取独立图片查看器当前（或指定）条目的原图路径与元信息。
+#[tauri::command]
+pub async fn get_image_viewer_item(
+    db: State<'_, DatabaseState>,
+    store: State<'_, ImageStore>,
+    item_id: Option<String>,
+) -> Result<Option<ImageViewerPayload>> {
+    let target_id = item_id
+        .and_then(|id| {
+            let trimmed = id.trim().to_owned();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            }
+        })
+        .or_else(window::current_image_viewer_item_id);
+    let Some(target_id) = target_id else {
+        return Ok(None);
+    };
+
+    let pool = db.pool().await;
+    let Some(item) = find_item_by_id(&pool, &target_id).await? else {
+        return Ok(None);
+    };
+    Ok(Some(
+        assemble_image_viewer_payload(&pool, store.inner(), item).await?,
+    ))
+}
+
+async fn assemble_image_viewer_payload(
+    pool: &SqlitePool,
+    store: &ImageStore,
+    mut item: ClipboardItem,
+) -> Result<ImageViewerPayload> {
+    attach_display_created_at(&mut item, &Local::now());
+
+    let (path, file_name) = resolve_viewable_image_path(&item, store)?;
+    let image_exists = path.is_file();
+    let image_path = path_to_string(&path, "image path")?;
+
+    let mut width = item.width;
+    let mut height = item.height;
+    let mut size = item.size;
+    if image_exists {
+        if size.is_none() {
+            size = std::fs::metadata(&path).ok().map(|meta| meta.len() as i64);
+        }
+        if width.is_none() || height.is_none() {
+            if let Ok((w, h)) = image::image_dimensions(&path) {
+                width = Some(w as i64);
+                height = Some(h as i64);
+            }
+        }
+    }
+
+    let source_app_name = match item.source_app_id.as_deref() {
+        Some(app_id) => crate::db::apps::find_app_by_id(pool, app_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|app| app.name),
+        None => None,
+    };
+
+    Ok(ImageViewerPayload {
+        id: item.id,
+        kind: item.kind,
+        image_path,
+        file_name,
+        width,
+        height,
+        size,
+        is_favorite: item.is_favorite,
+        is_pinned: item.is_pinned,
+        image_exists,
+        display_created_at: item.display_created_at,
+        source_app_name,
+        note: item.note,
+        group_id: item.group_id,
+    })
+}
+
+/// 离线识别图片条目（或单图文件条目）中的文字，并可选自动复制到系统剪贴板。
+#[tauri::command]
+pub async fn recognize_clipboard_image_text(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+    store: State<'_, ImageStore>,
+    guard: State<'_, Arc<WritebackGuard>>,
+    id: String,
+    copy_to_clipboard: Option<bool>,
+) -> Result<String> {
+    let lang = crate::i18n::current_language(&app);
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (&db, &store, &guard, &id, copy_to_clipboard);
+        return Err(AppError::Clipboard(
+            crate::i18n::commands::label(lang, crate::i18n::commands::Key::OcrNotSupported)
+                .to_owned(),
+        ));
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let pool = db.pool().await;
+        let item = find_item_by_id(&pool, &id)
+            .await?
+            .ok_or_else(|| AppError::Clipboard(format!("clipboard item not found: {id}")))?;
+        let (path, _) = resolve_viewable_image_path(&item, &store)?;
+        if !path.is_file() {
+            return Err(AppError::Clipboard(
+                crate::i18n::commands::label(lang, crate::i18n::commands::Key::DragImageMissing)
+                    .to_owned(),
+            ));
+        }
+
+        let text = recognize_image_text(&path).await?;
+        if copy_to_clipboard.unwrap_or(false) && !text.is_empty() {
+            write_plain_text_to_clipboard(guard.inner().as_ref(), &text)?;
+        }
+        Ok(text)
+    }
+}
+
+/// 把纯文本直接写回系统剪贴板并登记回环抑制。
+/// 当 `is_replay = true`（如复用已有历史文本或查看二维码原文）时，即使「记录软件内复制」开启也永不重复入库；
+/// 当 `is_replay = false/None`（默认：OCR、取色转换、文本合并/清洗、图片 Base64 等派生输出）时，遵循「记录软件内复制」设置。
+#[tauri::command]
+pub async fn copy_plain_text_to_clipboard(
+    guard: State<'_, Arc<WritebackGuard>>,
+    text: String,
+    is_replay: Option<bool>,
+) -> Result<()> {
+    write_plain_text_to_clipboard_with_mode(
+        guard.inner().as_ref(),
+        &text,
+        is_replay.unwrap_or(false),
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TextTransformKind {
+    TrimWhitespace,
+    CollapseBlankLines,
+    ToUpperCase,
+    ToLowerCase,
+    JsonPretty,
+    JsonMinify,
+    UrlEncode,
+    UrlDecode,
+    Base64Encode,
+    Base64Decode,
+    DedupeLines,
+    SortLinesAsc,
+    SortLinesDesc,
+    ExtractUrls,
+    ExtractIps,
+    ExtractEmails,
+    StripHtmlMarkdown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StitchDirection {
+    Vertical,
+    Horizontal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ImageCropMode {
+    Copy,
+    SaveAsNew,
+    ExportFile,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageCropResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// 临时明文查看单条脱敏历史文本（不修改库里的敏感标记）。
+#[tauri::command]
+pub async fn reveal_sensitive_clipboard_item_text(
+    db: State<'_, DatabaseState>,
+    id: String,
+) -> Result<Option<String>> {
+    let pool = db.pool().await;
+    let Some(item) = find_item_by_id(&pool, &id).await? else {
+        return Ok(None);
+    };
+    if item.kind != ClipboardKind::Text {
+        return Ok(None);
+    }
+    Ok(Some(preview_text(&item, false)))
+}
+
+async fn persist_edited_text_item(
+    app: &AppHandle,
+    pool: &SqlitePool,
+    image_store: &ImageStore,
+    app_icon_store: &AppIconStore,
+    file_icon_store: &FileIconStore,
+    id: &str,
+    new_text: &str,
+) -> Result<ClipboardItem> {
+    let settings = app.state::<SettingsStore>().snapshot();
+    let sub_kind = crate::clipboard::detect_text_sub_kind(new_text);
+    let summary_str: String = new_text.chars().take(256).collect();
+    let size = new_text.len() as i64;
+    let is_sensitive = crate::clipboard::contains_secret_with_custom(
+        new_text,
+        &settings.clipboard.sensitive.custom_patterns,
+    );
+
+    update_item_content(
+        pool,
+        UpdateItemContentInput {
+            id,
+            content: new_text,
+            sub_kind,
+            search_text: Some(new_text),
+            summary: Some(summary_str.as_str()),
+            size,
+            is_sensitive,
+        },
+    )
+    .await?;
+
+    if let Err(err) = app.emit(
+        CLIPBOARD_UPDATED_EVENT,
+        serde_json::json!({ "id": id, "updated": true }),
+    ) {
+        log::warn!("emit {CLIPBOARD_UPDATED_EVENT} after text edit failed: {err}");
+    }
+
+    let mut updated = find_item_for_list_by_id(pool, id)
+        .await?
+        .ok_or_else(|| AppError::Clipboard(format!("clipboard item not found: {id}")))?;
+    let file_entry_limit = settings.clipboard.display.file_entry_limit();
+    let redact_sensitive = settings.clipboard.sensitive.redact_secrets;
+    attach_image_thumbnail_path(image_store, &mut updated).await?;
+    attach_source_app_icon_path(app_icon_store, &mut updated);
+    attach_file_entries(pool, file_icon_store, &mut updated, file_entry_limit).await?;
+    attach_color_preview(&mut updated);
+    attach_display_created_at(&mut updated, &Local::now());
+    redact_sensitive_list_item(&mut updated, redact_sensitive);
+    updated.available_actions = compute_available_actions(&updated);
+    Ok(updated)
+}
+
+/// 就地编辑文本条目的内容，同步更新子类型、摘要、FTS5 索引与敏感检测标记。
+#[tauri::command]
+pub async fn update_clipboard_item_text(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+    image_store: State<'_, ImageStore>,
+    app_icon_store: State<'_, AppIconStore>,
+    file_icon_store: State<'_, FileIconStore>,
+    id: String,
+    text: String,
+) -> Result<ClipboardItem> {
+    if text.trim().is_empty() {
+        return Err(AppError::Clipboard(
+            "clipboard text cannot be empty".to_owned(),
+        ));
+    }
+    let pool = db.pool().await;
+    persist_edited_text_item(
+        &app,
+        &pool,
+        &image_store,
+        &app_icon_store,
+        &file_icon_store,
+        &id,
+        &text,
+    )
+    .await
+}
+
+/// 对文本条目执行常见快速转换并就地保存。
+#[tauri::command]
+pub async fn transform_clipboard_item_text(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+    image_store: State<'_, ImageStore>,
+    app_icon_store: State<'_, AppIconStore>,
+    file_icon_store: State<'_, FileIconStore>,
+    id: String,
+    mode: TextTransformKind,
+) -> Result<ClipboardItem> {
+    let pool = db.pool().await;
+    let item = find_item_by_id(&pool, &id)
+        .await?
+        .ok_or_else(|| AppError::Clipboard(format!("clipboard item not found: {id}")))?;
+    if item.kind != ClipboardKind::Text {
+        return Err(AppError::Clipboard(
+            "only text items can be transformed".to_owned(),
+        ));
+    }
+
+    let source = preview_text(&item, false);
+    let transformed = apply_text_transform(&source, mode)?;
+    persist_edited_text_item(
+        &app,
+        &pool,
+        &image_store,
+        &app_icon_store,
+        &file_icon_store,
+        &id,
+        &transformed,
+    )
+    .await
+}
+
+fn apply_text_transform(input: &str, mode: TextTransformKind) -> Result<String> {
+    use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
+
+    match mode {
+        TextTransformKind::TrimWhitespace => Ok(input
+            .lines()
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .trim()
+            .to_owned()),
+        TextTransformKind::CollapseBlankLines => {
+            let normalized = input.replace("\r\n", "\n");
+            let mut out = Vec::new();
+            let mut prev_blank = false;
+            for line in normalized.split('\n') {
+                let is_blank = line.trim().is_empty();
+                if is_blank {
+                    if !prev_blank && !out.is_empty() {
+                        out.push(String::new());
+                    }
+                    prev_blank = true;
+                } else {
+                    out.push(line.to_owned());
+                    prev_blank = false;
+                }
+            }
+            while out.last().is_some_and(String::is_empty) {
+                out.pop();
+            }
+            Ok(out.join("\n"))
+        }
+        TextTransformKind::ToUpperCase => Ok(input.to_uppercase()),
+        TextTransformKind::ToLowerCase => Ok(input.to_lowercase()),
+        TextTransformKind::JsonPretty => {
+            let value: serde_json::Value = serde_json::from_str(input.trim())
+                .map_err(|err| AppError::Clipboard(format!("invalid JSON: {err}")))?;
+            serde_json::to_string_pretty(&value)
+                .map_err(|err| AppError::Clipboard(format!("format JSON failed: {err}")))
+        }
+        TextTransformKind::JsonMinify => {
+            let value: serde_json::Value = serde_json::from_str(input.trim())
+                .map_err(|err| AppError::Clipboard(format!("invalid JSON: {err}")))?;
+            serde_json::to_string(&value)
+                .map_err(|err| AppError::Clipboard(format!("minify JSON failed: {err}")))
+        }
+        TextTransformKind::UrlEncode => Ok(percent_encode_utf8(input)),
+        TextTransformKind::UrlDecode => percent_decode_utf8(input),
+        TextTransformKind::Base64Encode => Ok(BASE64_STANDARD.encode(input.as_bytes())),
+        TextTransformKind::Base64Decode => {
+            let bytes = BASE64_STANDARD
+                .decode(input.trim().as_bytes())
+                .map_err(|err| AppError::Clipboard(format!("invalid Base64: {err}")))?;
+            String::from_utf8(bytes).map_err(|err| {
+                AppError::Clipboard(format!("decoded Base64 is not UTF-8 text: {err}"))
+            })
+        }
+        TextTransformKind::DedupeLines => {
+            let mut seen = HashSet::new();
+            let mut out = Vec::new();
+            for line in input.replace("\r\n", "\n").split('\n') {
+                if seen.insert(line.to_owned()) {
+                    out.push(line.to_owned());
+                }
+            }
+            Ok(out.join("\n"))
+        }
+        TextTransformKind::SortLinesAsc | TextTransformKind::SortLinesDesc => {
+            let normalized = input.replace("\r\n", "\n");
+            let mut lines: Vec<&str> = normalized.split('\n').collect();
+            lines.sort_unstable();
+            if mode == TextTransformKind::SortLinesDesc {
+                lines.reverse();
+            }
+            Ok(lines.join("\n"))
+        }
+        TextTransformKind::ExtractUrls => {
+            extract_unique_matches(input, url_extract_regex(), true, "no URLs found in text")
+        }
+        TextTransformKind::ExtractIps => extract_unique_matches(
+            input,
+            ip_extract_regex(),
+            false,
+            "no IP addresses found in text",
+        ),
+        TextTransformKind::ExtractEmails => extract_unique_matches(
+            input,
+            email_extract_regex(),
+            false,
+            "no email addresses found in text",
+        ),
+        TextTransformKind::StripHtmlMarkdown => Ok(strip_html_and_markdown(input)),
+    }
+}
+
+/// 纯内存中预览文本清洗/转换结果，不写入数据库（供编辑弹窗预览撤销栈复用）。
+#[tauri::command]
+pub fn preview_transform_text(text: String, mode: TextTransformKind) -> Result<String> {
+    apply_text_transform(&text, mode)
+}
+
+fn url_extract_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#"https?://[^\s<>"'{}|\\^`\[\]]+"#).expect("valid url regex"))
+}
+
+fn ip_extract_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b",
+        )
+        .expect("valid ipv4 regex")
+    })
+}
+
+fn email_extract_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+            .expect("valid email regex")
+    })
+}
+
+fn trim_url_trailing_punct(mut s: &str) -> &str {
+    loop {
+        if let Some(stripped) = s.strip_suffix(['.', ',', ';', ':', '!', '?', '\'', '"']) {
+            s = stripped;
+            continue;
+        }
+        if s.ends_with(')') && s.matches(')').count() > s.matches('(').count() {
+            s = &s[..s.len() - 1];
+            continue;
+        }
+        if s.ends_with(']') && s.matches(']').count() > s.matches('[').count() {
+            s = &s[..s.len() - 1];
+            continue;
+        }
+        break;
+    }
+    s
+}
+
+fn extract_unique_matches(
+    input: &str,
+    re: &Regex,
+    clean_url: bool,
+    empty_err: &str,
+) -> Result<String> {
+    let mut seen = HashSet::new();
+    let mut results = Vec::new();
+    for m in re.find_iter(input) {
+        let token = if clean_url {
+            trim_url_trailing_punct(m.as_str())
+        } else {
+            m.as_str()
+        };
+        if !token.is_empty() && seen.insert(token.to_owned()) {
+            results.push(token.to_owned());
+        }
+    }
+    if results.is_empty() {
+        return Err(AppError::Clipboard(empty_err.to_owned()));
+    }
+    Ok(results.join("\n"))
+}
+
+fn strip_html_and_markdown(input: &str) -> String {
+    static SCRIPT_RE: OnceLock<Regex> = OnceLock::new();
+    static STYLE_RE: OnceLock<Regex> = OnceLock::new();
+    static BLOCK_TAG_RE: OnceLock<Regex> = OnceLock::new();
+    static TAG_RE: OnceLock<Regex> = OnceLock::new();
+    static MD_IMG_RE: OnceLock<Regex> = OnceLock::new();
+    static MD_LINK_RE: OnceLock<Regex> = OnceLock::new();
+    static MD_FENCE_RE: OnceLock<Regex> = OnceLock::new();
+    static MD_CODE_RE: OnceLock<Regex> = OnceLock::new();
+    static MD_BOLD_STAR_RE: OnceLock<Regex> = OnceLock::new();
+    static MD_BOLD_UNDER_RE: OnceLock<Regex> = OnceLock::new();
+    static MD_STRIKE_RE: OnceLock<Regex> = OnceLock::new();
+    static MD_HEADING_RE: OnceLock<Regex> = OnceLock::new();
+    static MD_QUOTE_RE: OnceLock<Regex> = OnceLock::new();
+    static MD_LIST_RE: OnceLock<Regex> = OnceLock::new();
+    static MULTI_NL_RE: OnceLock<Regex> = OnceLock::new();
+
+    let mut s = input.replace("\r\n", "\n");
+    s = SCRIPT_RE
+        .get_or_init(|| Regex::new(r"(?is)<script\b[^>]*>.*?</script>").expect("script regex"))
+        .replace_all(&s, "")
+        .into_owned();
+    s = STYLE_RE
+        .get_or_init(|| Regex::new(r"(?is)<style\b[^>]*>.*?</style>").expect("style regex"))
+        .replace_all(&s, "")
+        .into_owned();
+    s = BLOCK_TAG_RE
+        .get_or_init(|| {
+            Regex::new(r"(?is)</?(?:br|hr|p|div|li|tr|h[1-6]|blockquote|section|article)\b[^>]*>")
+                .expect("block tag regex")
+        })
+        .replace_all(&s, "\n")
+        .into_owned();
+    s = TAG_RE
+        .get_or_init(|| Regex::new(r"<[^>]+>").expect("tag regex"))
+        .replace_all(&s, "")
+        .into_owned();
+
+    s = s
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'");
+
+    s = MD_IMG_RE
+        .get_or_init(|| Regex::new(r"!\[([^\]]*)\]\([^)]+\)").expect("md img regex"))
+        .replace_all(&s, "$1")
+        .into_owned();
+    s = MD_LINK_RE
+        .get_or_init(|| Regex::new(r"\[([^\]]+)\]\([^)]+\)").expect("md link regex"))
+        .replace_all(&s, "$1")
+        .into_owned();
+    s = MD_FENCE_RE
+        .get_or_init(|| Regex::new(r"(?m)^[ \t]*```[^\n]*$").expect("md fence regex"))
+        .replace_all(&s, "")
+        .into_owned();
+    s = MD_CODE_RE
+        .get_or_init(|| Regex::new(r"`([^`\n]+)`").expect("md code regex"))
+        .replace_all(&s, "$1")
+        .into_owned();
+    s = MD_BOLD_STAR_RE
+        .get_or_init(|| Regex::new(r"\*{1,3}([^*\n]+)\*{1,3}").expect("md bold star regex"))
+        .replace_all(&s, "$1")
+        .into_owned();
+    s = MD_BOLD_UNDER_RE
+        .get_or_init(|| Regex::new(r"_{1,3}([^_\n]+)_{1,3}").expect("md bold under regex"))
+        .replace_all(&s, "$1")
+        .into_owned();
+    s = MD_STRIKE_RE
+        .get_or_init(|| Regex::new(r"~~([^~\n]+)~~").expect("md strike regex"))
+        .replace_all(&s, "$1")
+        .into_owned();
+    s = MD_HEADING_RE
+        .get_or_init(|| Regex::new(r"(?m)^[ \t]*#{1,6}[ \t]+").expect("md heading regex"))
+        .replace_all(&s, "")
+        .into_owned();
+    s = MD_QUOTE_RE
+        .get_or_init(|| Regex::new(r"(?m)^[ \t]*>[ \t]?").expect("md quote regex"))
+        .replace_all(&s, "")
+        .into_owned();
+    s = MD_LIST_RE
+        .get_or_init(|| Regex::new(r"(?m)^[ \t]*(?:[-*+]|\d+\.)[ \t]+").expect("md list regex"))
+        .replace_all(&s, "")
+        .into_owned();
+
+    let trimmed_lines: Vec<&str> = s.lines().map(str::trim_end).collect();
+    let joined = trimmed_lines.join("\n");
+    MULTI_NL_RE
+        .get_or_init(|| Regex::new(r"\n{3,}").expect("multi nl regex"))
+        .replace_all(&joined, "\n\n")
+        .trim()
+        .to_owned()
+}
+
+fn percent_encode_utf8(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.as_bytes() {
+        let is_unreserved =
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
+        if is_unreserved {
+            out.push(*byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn percent_decode_utf8(input: &str) -> Result<String> {
+    let raw = input.as_bytes();
+    let mut out = Vec::with_capacity(raw.len());
+    let mut i = 0usize;
+    while i < raw.len() {
+        if raw[i] == b'%' {
+            if i + 2 >= raw.len() {
+                return Err(AppError::Clipboard(
+                    "incomplete percent-encoding escape".to_owned(),
+                ));
+            }
+            let hex = std::str::from_utf8(&raw[i + 1..i + 3])
+                .map_err(|_| AppError::Clipboard("invalid percent-encoding bytes".to_owned()))?;
+            let byte = u8::from_str_radix(hex, 16)
+                .map_err(|_| AppError::Clipboard(format!("invalid percent-encoding %{hex}")))?;
+            out.push(byte);
+            i += 3;
+        } else {
+            out.push(raw[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out)
+        .map_err(|err| AppError::Clipboard(format!("decoded URL is not valid UTF-8: {err}")))
+}
+
+/// 将多选条目中的文本与文件路径按指定分隔符合并复制（可选紧接着自动粘贴）。
+#[tauri::command]
+pub async fn merge_clipboard_items_text(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+    guard: State<'_, Arc<WritebackGuard>>,
+    ids: Vec<String>,
+    separator: Option<String>,
+    paste: Option<bool>,
+) -> Result<usize> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let pool = db.pool().await;
+    let items = list_items_by_ids(&pool, &ids, ClipboardItemSort::UpdatedAt).await?;
+    let by_id: HashMap<String, ClipboardItem> =
+        items.into_iter().map(|it| (it.id.clone(), it)).collect();
+
+    let mut parts = Vec::new();
+    for id in &ids {
+        let Some(item) = by_id.get(id) else {
+            continue;
+        };
+        if item.is_sensitive {
+            continue;
+        }
+        match item.kind {
+            ClipboardKind::Text => {
+                let text = preview_text(item, false);
+                if !text.trim().is_empty() {
+                    parts.push(text);
+                }
+            }
+            ClipboardKind::Files => {
+                if !item.content.trim().is_empty() {
+                    parts.push(item.content.clone());
+                }
+            }
+            ClipboardKind::Image => {}
+        }
+    }
+
+    if parts.is_empty() {
+        return Err(AppError::Clipboard(
+            "selected items do not contain mergeable non-sensitive text".to_owned(),
+        ));
+    }
+
+    let sep = separator.unwrap_or_else(|| "\n".to_owned());
+    let merged = parts.join(&sep);
+    write_plain_text_to_clipboard(guard.inner().as_ref(), &merged)?;
+
+    let count = parts.len();
+    if paste.unwrap_or(false) {
+        if window::is_clipboard_window_pinned() {
+            #[cfg(target_os = "macos")]
+            let _ = window::macos::resign_clipboard_panel_key(&app);
+        } else {
+            let _ = window::hide_window(&app, CLIPBOARD_WINDOW_LABEL);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        crate::keystroke::simulate_paste()?;
+        #[cfg(target_os = "macos")]
+        if window::is_clipboard_window_pinned() {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            let _ = window::macos::make_clipboard_panel_key(&app);
+        }
+    }
+
+    Ok(count)
+}
+
+async fn save_and_export_text_items(
+    app: &AppHandle,
+    stem_raw: &str,
+    items: Vec<crate::db::items::ExportTextItemRow>,
+    format: TextExportFormat,
+) -> Result<Option<TextExportSummary>> {
+    if items.is_empty() {
+        return Ok(None);
+    }
+
+    let ext = match format {
+        TextExportFormat::Markdown => "md",
+        TextExportFormat::PlainText => "txt",
+    };
+    let safe_stem: String = stem_raw
+        .chars()
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed_stem = safe_stem.trim();
+    let final_stem = if trimmed_stem.is_empty() {
+        "EcoPaste"
+    } else {
+        trimmed_stem
+    };
+    let default_name = format!(
+        "{}-{}.{}",
+        final_stem,
+        Local::now().format("%Y%m%d-%H%M"),
+        ext
+    );
+
+    let _auto_hide_guard = ClipboardAutoHideSuspendGuard::new();
+    let mut dialog = app
+        .dialog()
+        .file()
+        .set_file_name(&default_name)
+        .add_filter(ext.to_uppercase(), &[ext]);
+    if let Some(dir) = resolve_export_initial_dir(app) {
+        dialog = dialog.set_directory(dir);
+    }
+
+    let Some(target_file) = dialog.blocking_save_file() else {
+        return Ok(None);
+    };
+    let target_path = target_file
+        .into_path()
+        .map_err(|err| AppError::Clipboard(format!("invalid export file path: {err}")))?;
+    if let Some(parent) = target_path.parent() {
+        remember_export_parent_dir(app, parent);
+    }
+
+    let title = stem_raw.to_owned();
+    let summary = tauri::async_runtime::spawn_blocking(move || {
+        export_group_texts_to_file(&title, &items, &target_path, format)
+    })
+    .await
+    .map_err(|err| AppError::Clipboard(format!("export texts task join failed: {err}")))??;
+
+    Ok(Some(summary))
+}
+
+/// 将指定分组（或全部历史）中的非敏感文本导出为 Markdown / 纯文本文件。
+#[tauri::command]
+pub async fn export_clipboard_group_texts_to_file(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+    group_id: Option<String>,
+    group_name: Option<String>,
+    format: TextExportFormat,
+) -> Result<Option<TextExportSummary>> {
+    let pool = db.pool().await;
+    let items = crate::db::items::list_group_text_items(&pool, group_id.as_deref()).await?;
+    if items.is_empty() {
+        return Ok(None);
+    }
+
+    let resolved_name = match (group_name, group_id.as_deref()) {
+        (Some(name), _) if !name.trim().is_empty() => name,
+        (_, Some(gid)) => crate::db::groups::find_group_by_id(&pool, gid)
+            .await?
+            .map(|g| g.name)
+            .unwrap_or_else(|| "EcoPaste".to_owned()),
+        _ => "EcoPaste".to_owned(),
+    };
+
+    save_and_export_text_items(&app, &resolved_name, items, format).await
+}
+
+/// 将当前多选条目中的非敏感文本（按传入顺序）导出为单个 Markdown / 纯文本文件。
+#[tauri::command]
+pub async fn export_clipboard_items_texts_to_file(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+    ids: Vec<String>,
+    format: TextExportFormat,
+) -> Result<Option<TextExportSummary>> {
+    let pool = db.pool().await;
+    let items = list_text_items_by_ids(&pool, &ids).await?;
+    if items.is_empty() {
+        return Ok(None);
+    }
+    save_and_export_text_items(&app, "EcoPaste-selection", items, format).await
+}
+
+/// 将当前配置中的自动归类规则批量回溯应用到现有活动历史条目，返回实际调整分组的条目数。
+#[tauri::command]
+pub async fn apply_auto_group_rules_to_history(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+    only_ungrouped: Option<bool>,
+) -> Result<u64> {
+    let rules = app
+        .state::<SettingsStore>()
+        .snapshot()
+        .clipboard
+        .auto_group_rules;
+    if rules.is_empty() {
+        return Ok(0);
+    }
+
+    let pool = db.pool().await;
+    let valid_groups: HashSet<String> = crate::db::groups::list_groups(&pool)
+        .await?
+        .into_iter()
+        .map(|g| g.id)
+        .collect();
+    if valid_groups.is_empty() {
+        return Ok(0);
+    }
+
+    let only_ungrouped = only_ungrouped.unwrap_or(true);
+    let items = list_active_items_for_auto_group(&pool, only_ungrouped).await?;
+    let mut grouped_ids: HashMap<String, Vec<String>> = HashMap::new();
+    for item in items {
+        let Some(target_gid) = match_auto_group_rule(&rules, &item, item.source_app_id.as_deref())
+        else {
+            continue;
+        };
+        if !valid_groups.contains(&target_gid) {
+            continue;
+        }
+        if item.group_id.as_deref() == Some(target_gid.as_str()) {
+            continue;
+        }
+        grouped_ids.entry(target_gid).or_default().push(item.id);
+    }
+
+    let mut total_updated = 0u64;
+    for (group_id, item_ids) in grouped_ids {
+        total_updated += update_items_group(&pool, &item_ids, Some(&group_id)).await?;
+    }
+
+    if total_updated > 0 {
+        emit_clipboard_groups_updated(&app);
+        if let Err(err) = app.emit(
+            CLIPBOARD_UPDATED_EVENT,
+            serde_json::json!({
+                "autoGrouped": total_updated,
+            }),
+        ) {
+            log::warn!("emit {CLIPBOARD_UPDATED_EVENT} after auto-group failed: {err}");
+        }
+    }
+
+    Ok(total_updated)
+}
+
+/// 按当前筛选与排序列出图片查看器可前后翻页的条目 ID 序列。
+#[tauri::command]
+pub async fn list_image_viewer_ids(
+    db: State<'_, DatabaseState>,
+    query: Option<ClipboardItemQuery>,
+) -> Result<Vec<String>> {
+    let pool = db.pool().await;
+    let effective_query = query
+        .or_else(window::current_image_viewer_query)
+        .unwrap_or_default();
+    let candidates = list_viewable_image_candidates(&pool, &effective_query).await?;
+    Ok(candidates
+        .into_iter()
+        .filter(|c| {
+            c.kind == ClipboardKind::Image
+                || (c.kind == ClipboardKind::Files && single_image_file_path(&c.content).is_some())
+        })
+        .map(|c| c.id)
+        .collect())
+}
+
+/// 水平或垂直翻转图片查看器里的图片。
+/// - 原生截图：生成翻转后的新 PNG 并就地更新原条目的文件引用与尺寸。
+/// - 单图文件：无损另存为一条新的截图历史以免破坏磁盘源文件，并返回新条目载荷。
+#[tauri::command]
+pub async fn flip_clipboard_image_item(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+    store: State<'_, ImageStore>,
+    id: String,
+    horizontal: bool,
+) -> Result<ImageViewerPayload> {
+    let pool = db.pool().await;
+    let item = find_item_by_id(&pool, &id)
+        .await?
+        .ok_or_else(|| AppError::Clipboard(format!("clipboard item not found: {id}")))?;
+    let (src_path, _) = resolve_viewable_image_path(&item, &store)?;
+
+    let flipped_payload = tauri::async_runtime::spawn_blocking(move || -> Result<ImagePayload> {
+        let img = decode_image_to_rgba(&src_path)?;
+        let transformed = if horizontal { img.fliph() } else { img.flipv() };
+        let bytes = crate::clipboard::compress_image_payload(
+            &ImagePayload {
+                bytes: {
+                    let mut out = Vec::new();
+                    transformed
+                        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+                        .map_err(|err| AppError::Clipboard(err.to_string()))?;
+                    out
+                },
+                width: transformed.width(),
+                height: transformed.height(),
+            },
+            0,
+        )?;
+        Ok(bytes)
+    })
+    .await
+    .map_err(|err| AppError::Clipboard(format!("flip image join failed: {err}")))??;
+
+    let stored = store.store(&flipped_payload)?;
+    let _ = store.ensure_thumbnail(&stored.file_name);
+
+    let result_id = if item.kind == ClipboardKind::Image {
+        let old_file_name = item.content.clone();
+        let replaced = update_item_compressed_image(
+            &pool,
+            &item.id,
+            &stored.file_name,
+            stored.size,
+            stored.width,
+            stored.height,
+        )
+        .await?;
+        if !replaced {
+            return Err(AppError::Clipboard(
+                "flipped image matches an existing item in clipboard history".to_owned(),
+            ));
+        }
+        if old_file_name != stored.file_name {
+            let still_used: Option<(String,)> = sqlx::query_as(
+                "SELECT id FROM clipboard_items WHERE kind = 'image' AND content = ? LIMIT 1",
+            )
+            .bind(&old_file_name)
+            .fetch_optional(&pool)
+            .await
+            .map_err(anyhow::Error::from)?;
+            if still_used.is_none() {
+                let _ = store.remove(&old_file_name);
+            }
+        }
+        if let Err(err) = app.emit(
+            CLIPBOARD_UPDATED_EVENT,
+            serde_json::json!({ "id": item.id, "updated": true }),
+        ) {
+            log::warn!("emit clipboard updated after flip failed: {err}");
+        }
+        item.id
+    } else {
+        let now = Utc::now();
+        let new_item = ClipboardItem {
+            id: uuid::Uuid::new_v4().to_string(),
+            kind: ClipboardKind::Image,
+            sub_kind: None,
+            group_id: item.group_id.clone(),
+            source_app_id: item.source_app_id.clone(),
+            content: stored.file_name.clone(),
+            content_hash: content_hash(ClipboardKind::Image, &stored.file_name),
+            search_text: None,
+            summary: None,
+            file_types: None,
+            size: Some(stored.size),
+            width: Some(stored.width),
+            height: Some(stored.height),
+            use_count: 1,
+            is_favorite: false,
+            is_pinned: false,
+            is_sensitive: false,
+            platform: if cfg!(target_os = "macos") {
+                Platform::Macos
+            } else {
+                Platform::Windows
+            },
+            note: item.note.clone(),
+            created_at: now,
+            updated_at: now,
+            source_app_name: None,
+            source_app_icon_file: None,
+            source_app_icon_path: None,
+            image_thumbnail_path: None,
+            file_entries: None,
+            files_preview_kind: None,
+            available_actions: Vec::new(),
+            color_preview: None,
+            display_created_at: String::new(),
+        };
+        let res = persist_and_notify(&app, &pool, &new_item, None).await?;
+        res.id
+    };
+
+    let updated_item = find_item_by_id(&pool, &result_id)
+        .await?
+        .ok_or_else(|| AppError::Clipboard(format!("clipboard item not found: {result_id}")))?;
+    assemble_image_viewer_payload(&pool, store.inner(), updated_item).await
+}
+
+/// 将图片编码为 `data:image/<mime>;base64,...` 写入剪贴板，返回字符长度。
+#[tauri::command]
+pub async fn copy_clipboard_image_base64(
+    db: State<'_, DatabaseState>,
+    store: State<'_, ImageStore>,
+    guard: State<'_, Arc<WritebackGuard>>,
+    id: String,
+) -> Result<usize> {
+    use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
+
+    let pool = db.pool().await;
+    let item = find_item_by_id(&pool, &id)
+        .await?
+        .ok_or_else(|| AppError::Clipboard(format!("clipboard item not found: {id}")))?;
+    let (path, _) = resolve_viewable_image_path(&item, &store)?;
+    if !path.is_file() {
         return Err(AppError::Clipboard(format!(
-            "invalid image file name: {file_name:?}"
+            "image file does not exist: {}",
+            path.display()
         )));
     }
-    Ok(())
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    let mime = match ext.as_deref() {
+        Some("jpg" | "jpeg") => "jpeg",
+        Some("webp") => "webp",
+        Some("gif") => "gif",
+        Some("svg") => "svg+xml",
+        Some("bmp") => "bmp",
+        Some("ico") => "x-icon",
+        _ => "png",
+    };
+
+    let data_url = tauri::async_runtime::spawn_blocking(move || -> Result<String> {
+        let bytes = std::fs::read(&path)
+            .map_err(|err| AppError::Clipboard(format!("read image failed: {err}")))?;
+        let encoded = BASE64_STANDARD.encode(&bytes);
+        Ok(format!("data:image/{mime};base64,{encoded}"))
+    })
+    .await
+    .map_err(|err| AppError::Clipboard(format!("encode base64 join failed: {err}")))??;
+
+    let len = data_url.len();
+    write_plain_text_to_clipboard(guard.inner().as_ref(), &data_url)?;
+    Ok(len)
+}
+
+/// 使用系统默认图片查看器 / 关联应用打开图片文件。
+#[tauri::command]
+pub async fn open_image_in_default_app(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+    store: State<'_, ImageStore>,
+    id: String,
+) -> Result<()> {
+    use tauri_plugin_opener::OpenerExt;
+
+    let pool = db.pool().await;
+    let item = find_item_by_id(&pool, &id)
+        .await?
+        .ok_or_else(|| AppError::Clipboard(format!("clipboard item not found: {id}")))?;
+    let (path, _) = resolve_viewable_image_path(&item, &store)?;
+    if !path.is_file() {
+        return Err(AppError::Clipboard(format!(
+            "image file does not exist: {}",
+            path.display()
+        )));
+    }
+    let path_str = path_to_string(&path, "image path")?;
+    app.opener()
+        .open_path(path_str, None::<&str>)
+        .map_err(|err| AppError::Other(anyhow::anyhow!("open image with default app: {err}")))
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageCropRect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+const MAX_STITCH_CANVAS_SIDE: u32 = 16_384;
+const MAX_STITCH_CANVAS_PIXELS: u64 = 100_000_000;
+const MAX_ENCODED_IMAGE_BYTES: usize = 64 * 1024 * 1024;
+
+struct SourceImageMeta {
+    group_id: Option<String>,
+    source_app_id: Option<String>,
+    note: Option<String>,
+}
+
+fn save_bytes_via_dialog(
+    app: &AppHandle,
+    default_name: &str,
+    filter_label: &str,
+    extensions: &[&str],
+    bytes: &[u8],
+) -> Result<Option<PathBuf>> {
+    let _auto_hide_guard = ClipboardAutoHideSuspendGuard::new();
+    let mut dialog = app
+        .dialog()
+        .file()
+        .set_file_name(default_name)
+        .add_filter(filter_label, extensions);
+    if let Some(dir) = resolve_export_initial_dir(app) {
+        dialog = dialog.set_directory(dir);
+    }
+    let Some(target) = dialog.blocking_save_file() else {
+        return Ok(None);
+    };
+    let target_path = target
+        .into_path()
+        .map_err(|err| AppError::Clipboard(format!("invalid export path: {err}")))?;
+    if let Some(parent) = target_path.parent() {
+        remember_export_parent_dir(app, parent);
+    }
+    std::fs::write(&target_path, bytes)
+        .map_err(|err| AppError::Clipboard(format!("write exported file failed: {err}")))?;
+    Ok(Some(target_path))
+}
+
+struct GeneratedImageOutput<'a> {
+    png_bytes: Vec<u8>,
+    width: u32,
+    height: u32,
+    mode: ImageCropMode,
+    export_prefix: &'a str,
+    source_meta: Option<SourceImageMeta>,
+}
+
+async fn handle_generated_image_output(
+    app: &AppHandle,
+    pool: &SqlitePool,
+    store: &ImageStore,
+    guard: &WritebackGuard,
+    output: GeneratedImageOutput<'_>,
+) -> Result<ImageCropResult> {
+    let GeneratedImageOutput {
+        png_bytes,
+        width,
+        height,
+        mode,
+        export_prefix,
+        source_meta,
+    } = output;
+    match mode {
+        ImageCropMode::Copy => {
+            write_image_bytes_to_clipboard(guard, &png_bytes)?;
+            Ok(ImageCropResult {
+                item_id: None,
+                path: None,
+                width,
+                height,
+            })
+        }
+        ImageCropMode::SaveAsNew => {
+            let payload = ImagePayload {
+                bytes: png_bytes,
+                width,
+                height,
+            };
+            let stored = store.store(&payload)?;
+            let _ = store.ensure_thumbnail(&stored.file_name);
+            let now = Utc::now();
+            let (group_id, source_app_id, note) = match source_meta {
+                Some(meta) => (meta.group_id, meta.source_app_id, meta.note),
+                None => (None, None, None),
+            };
+            let new_item = ClipboardItem {
+                id: uuid::Uuid::new_v4().to_string(),
+                kind: ClipboardKind::Image,
+                sub_kind: None,
+                group_id,
+                source_app_id,
+                content: stored.file_name.clone(),
+                content_hash: content_hash(ClipboardKind::Image, &stored.file_name),
+                search_text: None,
+                summary: None,
+                file_types: None,
+                size: Some(stored.size),
+                width: Some(stored.width),
+                height: Some(stored.height),
+                use_count: 1,
+                is_favorite: false,
+                is_pinned: false,
+                is_sensitive: false,
+                platform: if cfg!(target_os = "macos") {
+                    Platform::Macos
+                } else {
+                    Platform::Windows
+                },
+                note,
+                created_at: now,
+                updated_at: now,
+                source_app_name: None,
+                source_app_icon_file: None,
+                source_app_icon_path: None,
+                image_thumbnail_path: None,
+                file_entries: None,
+                files_preview_kind: None,
+                available_actions: Vec::new(),
+                color_preview: None,
+                display_created_at: String::new(),
+            };
+            let res = persist_and_notify(app, pool, &new_item, None).await?;
+            Ok(ImageCropResult {
+                item_id: Some(res.id),
+                path: None,
+                width,
+                height,
+            })
+        }
+        ImageCropMode::ExportFile => {
+            let default_name = format!(
+                "EcoPaste-{}-{}.png",
+                export_prefix,
+                Local::now().format("%Y%m%d-%H%M%S")
+            );
+            let path = save_bytes_via_dialog(app, &default_name, "PNG", &["png"], &png_bytes)?
+                .and_then(|p| p.to_str().map(str::to_owned));
+            Ok(ImageCropResult {
+                item_id: None,
+                path,
+                width,
+                height,
+            })
+        }
+    }
+}
+
+fn decode_base64_image_bytes(encoded_base64: &str) -> Result<Vec<u8>> {
+    use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
+
+    let raw = encoded_base64
+        .split_once(";base64,")
+        .map(|(_, rest)| rest)
+        .unwrap_or(encoded_base64)
+        .trim();
+    if raw.is_empty() {
+        return Err(AppError::Clipboard(
+            "image base64 payload is empty".to_owned(),
+        ));
+    }
+    let bytes = BASE64_STANDARD
+        .decode(raw.as_bytes())
+        .map_err(|err| AppError::Clipboard(format!("invalid image base64: {err}")))?;
+    if bytes.len() > MAX_ENCODED_IMAGE_BYTES {
+        return Err(AppError::Clipboard(
+            "image payload exceeds 64 MB limit".to_owned(),
+        ));
+    }
+    Ok(bytes)
+}
+
+fn stitch_rgba_images(
+    images: &[image::RgbaImage],
+    direction: StitchDirection,
+) -> Result<(Vec<u8>, u32, u32)> {
+    if images.len() < 2 {
+        return Err(AppError::Clipboard(
+            "at least 2 images are required for stitching".to_owned(),
+        ));
+    }
+
+    let (canvas_w, canvas_h) = match direction {
+        StitchDirection::Vertical => {
+            let w = images.iter().map(|img| img.width()).max().unwrap_or(0);
+            let h = images
+                .iter()
+                .try_fold(0u32, |acc, img| acc.checked_add(img.height()))
+                .ok_or_else(|| AppError::Clipboard("stitched image height overflows".to_owned()))?;
+            (w, h)
+        }
+        StitchDirection::Horizontal => {
+            let w = images
+                .iter()
+                .try_fold(0u32, |acc, img| acc.checked_add(img.width()))
+                .ok_or_else(|| AppError::Clipboard("stitched image width overflows".to_owned()))?;
+            let h = images.iter().map(|img| img.height()).max().unwrap_or(0);
+            (w, h)
+        }
+    };
+
+    if canvas_w == 0 || canvas_h == 0 {
+        return Err(AppError::Clipboard(
+            "cannot stitch empty zero-dimension image".to_owned(),
+        ));
+    }
+    if canvas_w > MAX_STITCH_CANVAS_SIDE
+        || canvas_h > MAX_STITCH_CANVAS_SIDE
+        || (canvas_w as u64) * (canvas_h as u64) > MAX_STITCH_CANVAS_PIXELS
+    {
+        return Err(AppError::Clipboard(format!(
+            "stitched image size {canvas_w}x{canvas_h} exceeds safe limit"
+        )));
+    }
+
+    let mut canvas = image::RgbaImage::new(canvas_w, canvas_h);
+    let mut cursor: u32 = 0;
+    for img in images {
+        let (x, y) = match direction {
+            StitchDirection::Vertical => {
+                let x = ((canvas_w - img.width()) / 2) as i64;
+                let y = cursor as i64;
+                cursor += img.height();
+                (x, y)
+            }
+            StitchDirection::Horizontal => {
+                let x = cursor as i64;
+                let y = ((canvas_h - img.height()) / 2) as i64;
+                cursor += img.width();
+                (x, y)
+            }
+        };
+        image::imageops::overlay(&mut canvas, img, x, y);
+    }
+
+    let png_bytes = encode_dynamic_image_best_png(&image::DynamicImage::ImageRgba8(canvas))?;
+    Ok((png_bytes, canvas_w, canvas_h))
+}
+
+/// 将多个选中的图片（含单图片 files 条目）按垂直或水平方向拼接为长图，支持复制/存为新条目/导出 PNG。
+#[tauri::command]
+pub async fn stitch_clipboard_images(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+    store: State<'_, ImageStore>,
+    guard: State<'_, Arc<WritebackGuard>>,
+    ids: Vec<String>,
+    direction: StitchDirection,
+    mode: ImageCropMode,
+) -> Result<ImageCropResult> {
+    if ids.len() < 2 {
+        return Err(AppError::Clipboard(
+            "please select at least 2 images to stitch".to_owned(),
+        ));
+    }
+    if ids.len() > 32 {
+        return Err(AppError::Clipboard(
+            "cannot stitch more than 32 images at once".to_owned(),
+        ));
+    }
+
+    let pool = db.pool().await;
+    let items = list_media_items_by_ids(&pool, &ids, ClipboardItemSort::UpdatedAt).await?;
+    let by_id: HashMap<String, ClipboardItem> =
+        items.into_iter().map(|it| (it.id.clone(), it)).collect();
+
+    let mut source_paths = Vec::with_capacity(ids.len());
+    for id in &ids {
+        let Some(item) = by_id.get(id) else {
+            continue;
+        };
+        if let Ok((path, _)) = resolve_viewable_image_path(item, &store) {
+            source_paths.push(path);
+        }
+    }
+    if source_paths.len() < 2 {
+        return Err(AppError::Clipboard(
+            "selected items must contain at least 2 valid viewable images".to_owned(),
+        ));
+    }
+
+    let (png_bytes, width, height) = tauri::async_runtime::spawn_blocking(move || {
+        let mut decoded = Vec::with_capacity(source_paths.len());
+        for path in &source_paths {
+            let dyn_img = decode_image_to_rgba(path)?;
+            decoded.push(dyn_img.to_rgba8());
+        }
+        stitch_rgba_images(&decoded, direction)
+    })
+    .await
+    .map_err(|err| AppError::Clipboard(format!("stitch images join failed: {err}")))??;
+
+    handle_generated_image_output(
+        &app,
+        &pool,
+        store.inner(),
+        guard.inner().as_ref(),
+        GeneratedImageOutput {
+            png_bytes,
+            width,
+            height,
+            mode,
+            export_prefix: "stitch",
+            source_meta: None,
+        },
+    )
+    .await
+}
+
+/// 将图片查看器前端烘焙好的标注 PNG 数据保存到剪贴板 / 存为新历史条目 / 导出本地文件。
+#[tauri::command]
+pub async fn save_annotated_clipboard_image(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+    store: State<'_, ImageStore>,
+    guard: State<'_, Arc<WritebackGuard>>,
+    source_item_id: String,
+    png_base64: String,
+    mode: ImageCropMode,
+) -> Result<ImageCropResult> {
+    let png_bytes = decode_base64_image_bytes(&png_base64)?;
+    let (validated_bytes, width, height) = tauri::async_runtime::spawn_blocking(move || {
+        let decoded = image::load_from_memory_with_format(&png_bytes, image::ImageFormat::Png)
+            .map_err(|err| AppError::Clipboard(format!("invalid annotated PNG payload: {err}")))?;
+        let w = decoded.width();
+        let h = decoded.height();
+        Ok::<_, AppError>((png_bytes, w, h))
+    })
+    .await
+    .map_err(|err| AppError::Clipboard(format!("decode annotated PNG join failed: {err}")))??;
+
+    let pool = db.pool().await;
+    let source_meta = find_item_by_id(&pool, &source_item_id)
+        .await?
+        .map(|it| SourceImageMeta {
+            group_id: it.group_id,
+            source_app_id: it.source_app_id,
+            note: it.note,
+        });
+
+    handle_generated_image_output(
+        &app,
+        &pool,
+        store.inner(),
+        guard.inner().as_ref(),
+        GeneratedImageOutput {
+            png_bytes: validated_bytes,
+            width,
+            height,
+            mode,
+            export_prefix: "annotated",
+            source_meta,
+        },
+    )
+    .await
+}
+
+/// 将前端 canvas 转码后的 PNG / JPG / WebP 字节保存到用户选择的目标路径。
+#[tauri::command]
+pub async fn save_encoded_image_to_file(
+    app: AppHandle,
+    format: String,
+    encoded_base64: String,
+    file_name_stem: Option<String>,
+) -> Result<Option<String>> {
+    let normalized_ext = match format.trim().to_ascii_lowercase().as_str() {
+        "png" => "png",
+        "jpg" | "jpeg" => "jpg",
+        "webp" => "webp",
+        other => {
+            return Err(AppError::Clipboard(format!(
+                "unsupported image export format: {other}"
+            )))
+        }
+    };
+
+    let bytes = decode_base64_image_bytes(&encoded_base64)?;
+    let valid_magic = match normalized_ext {
+        "png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "jpg" => bytes.starts_with(b"\xFF\xD8\xFF"),
+        "webp" => bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+        _ => false,
+    };
+    if !valid_magic {
+        return Err(AppError::Clipboard(format!(
+            "encoded bytes do not match {normalized_ext} header"
+        )));
+    }
+
+    let raw_stem = file_name_stem
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("EcoPaste-image");
+    let safe_stem: String = raw_stem
+        .chars()
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let default_name = format!(
+        "{}-{}.{}",
+        safe_stem.trim(),
+        Local::now().format("%Y%m%d-%H%M%S"),
+        normalized_ext
+    );
+
+    let filter_label = normalized_ext.to_uppercase();
+    let path = save_bytes_via_dialog(
+        &app,
+        &default_name,
+        &filter_label,
+        &[normalized_ext],
+        &bytes,
+    )?
+    .and_then(|p| p.to_str().map(str::to_owned));
+    Ok(path)
+}
+
+/// 对图片条目执行矩形区域无损裁剪，并支持复制到剪贴板 / 存为新记录 / 导出到本地 PNG。
+#[tauri::command]
+pub async fn crop_clipboard_image_item(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+    store: State<'_, ImageStore>,
+    guard: State<'_, Arc<WritebackGuard>>,
+    id: String,
+    rect: ImageCropRect,
+    mode: ImageCropMode,
+) -> Result<ImageCropResult> {
+    let pool = db.pool().await;
+    let item = find_item_by_id(&pool, &id)
+        .await?
+        .ok_or_else(|| AppError::Clipboard(format!("clipboard item not found: {id}")))?;
+    let (src_path, _) = resolve_viewable_image_path(&item, &store)?;
+
+    let (png_bytes, cw, ch) = tauri::async_runtime::spawn_blocking(move || {
+        crate::clipboard::crop_image_file_to_png_bytes(
+            &src_path,
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height,
+        )
+    })
+    .await
+    .map_err(|err| AppError::Clipboard(format!("crop image join failed: {err}")))??;
+
+    handle_generated_image_output(
+        &app,
+        &pool,
+        store.inner(),
+        guard.inner().as_ref(),
+        GeneratedImageOutput {
+            png_bytes,
+            width: cw,
+            height: ch,
+            mode,
+            export_prefix: "crop",
+            source_meta: Some(SourceImageMeta {
+                group_id: item.group_id,
+                source_app_id: item.source_app_id,
+                note: item.note,
+            }),
+        },
+    )
+    .await
+}
+
+/// 离线识别图片中全部二维码文本内容。
+#[tauri::command]
+pub async fn decode_clipboard_image_qr(
+    db: State<'_, DatabaseState>,
+    store: State<'_, ImageStore>,
+    id: String,
+) -> Result<Vec<String>> {
+    let pool = db.pool().await;
+    let item = find_item_by_id(&pool, &id)
+        .await?
+        .ok_or_else(|| AppError::Clipboard(format!("clipboard item not found: {id}")))?;
+    let (path, _) = resolve_viewable_image_path(&item, &store)?;
+    tauri::async_runtime::spawn_blocking(move || decode_qr_from_image(&path))
+        .await
+        .map_err(|err| AppError::Clipboard(format!("QR decode task failed: {err}")))?
+}
+
+/// 查询当前剪贴板监听暂停状态与到期时间。
+#[tauri::command]
+pub async fn get_clipboard_listen_status(
+    pause: State<'_, WatcherPause>,
+) -> Result<ListenStatusPayload> {
+    Ok(pause.status())
+}
+
+/// 暂停剪贴板监听；传 `minutes` 则到点自动恢复，否则永久暂停直至手动恢复。
+#[tauri::command]
+pub async fn pause_clipboard_listen(
+    app: AppHandle,
+    pause: State<'_, WatcherPause>,
+    minutes: Option<u64>,
+) -> Result<ListenStatusPayload> {
+    match minutes {
+        Some(m) if m > 0 => pause.pause_for_minutes(&app, m),
+        _ => pause.pause_indefinitely(&app),
+    }
+    Ok(pause.status())
+}
+
+/// 恢复剪贴板监听。
+#[tauri::command]
+pub async fn resume_clipboard_listen(
+    app: AppHandle,
+    pause: State<'_, WatcherPause>,
+) -> Result<ListenStatusPayload> {
+    pause.resume(&app);
+    Ok(pause.status())
+}
+
+/// 读取顺序粘贴队列（Paste Stack）当前状态。
+#[tauri::command]
+pub async fn get_paste_stack_state(
+    db: State<'_, DatabaseState>,
+    stack: State<'_, PasteStackState>,
+) -> Result<PasteStackSnapshot> {
+    let mut snapshot = stack.snapshot();
+    if !snapshot.items.is_empty() {
+        let pool = db.pool().await;
+        snapshot = enrich_paste_stack_snapshot(&pool, snapshot).await;
+    }
+    Ok(snapshot)
+}
+
+/// 切换顺序粘贴队列开关或出栈模式（`fifo: true` 先进先出 / `false` 后进先出）。
+#[tauri::command]
+pub async fn set_paste_stack_config(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+    stack: State<'_, PasteStackState>,
+    enabled: Option<bool>,
+    fifo: Option<bool>,
+) -> Result<PasteStackSnapshot> {
+    if let Some(flag) = enabled {
+        stack.set_enabled(flag);
+    }
+    if let Some(is_fifo) = fifo {
+        stack.set_fifo(is_fifo);
+    }
+    let mut snapshot = stack.snapshot();
+    if !snapshot.items.is_empty() {
+        let pool = db.pool().await;
+        snapshot = enrich_paste_stack_snapshot(&pool, snapshot).await;
+    }
+    crate::clipboard::emit_paste_stack_updated(&app, &snapshot);
+    Ok(snapshot)
+}
+
+/// 将指定记录 ID 序列追加到顺序粘贴队列并激活监听录制。
+#[tauri::command]
+pub async fn enqueue_paste_stack_items(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+    stack: State<'_, PasteStackState>,
+    ids: Vec<String>,
+) -> Result<PasteStackSnapshot> {
+    let mut snapshot = stack.push_items(&ids);
+    if !snapshot.items.is_empty() {
+        let pool = db.pool().await;
+        snapshot = enrich_paste_stack_snapshot(&pool, snapshot).await;
+    }
+    crate::clipboard::emit_paste_stack_updated(&app, &snapshot);
+    Ok(snapshot)
+}
+
+/// 清空顺序粘贴队列。
+#[tauri::command]
+pub async fn clear_paste_stack(
+    app: AppHandle,
+    stack: State<'_, PasteStackState>,
+) -> Result<PasteStackSnapshot> {
+    let snapshot = stack.clear();
+    crate::clipboard::emit_paste_stack_updated(&app, &snapshot);
+    Ok(snapshot)
+}
+
+/// 从顺序粘贴队列移除指定记录。
+#[tauri::command]
+pub async fn remove_paste_stack_item(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+    stack: State<'_, PasteStackState>,
+    id: String,
+) -> Result<PasteStackSnapshot> {
+    let mut snapshot = stack.remove_item(&id);
+    if !snapshot.items.is_empty() {
+        let pool = db.pool().await;
+        snapshot = enrich_paste_stack_snapshot(&pool, snapshot).await;
+    }
+    crate::clipboard::emit_paste_stack_updated(&app, &snapshot);
+    Ok(snapshot)
+}
+
+/// 从顺序粘贴队列取出下一条记录写回剪贴板并执行粘贴。
+#[tauri::command]
+pub async fn paste_next_from_stack(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+    store: State<'_, ImageStore>,
+    guard: State<'_, Arc<WritebackGuard>>,
+    stack: State<'_, PasteStackState>,
+) -> Result<Option<String>> {
+    let pool = db.pool().await;
+    let (item_opt, snapshot) =
+        crate::clipboard::pop_next_existing_item(stack.inner(), &pool).await?;
+    crate::clipboard::emit_paste_stack_updated(&app, &snapshot);
+    let Some(item) = item_opt else {
+        return Ok(None);
+    };
+
+    let settings = app.state::<SettingsStore>().snapshot();
+    crate::clipboard::write_to_clipboard(
+        store.inner(),
+        guard.inner().as_ref(),
+        &item,
+        settings.clipboard.content.paste_plain,
+    )?;
+    mark_item_reused_if_enabled(&app, &pool, &item.id, item.kind).await?;
+
+    if window::is_clipboard_window_pinned() {
+        #[cfg(target_os = "macos")]
+        let _ = window::macos::resign_clipboard_panel_key(&app);
+    } else {
+        let _ = window::hide_window(&app, CLIPBOARD_WINDOW_LABEL);
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    crate::keystroke::simulate_paste()?;
+    #[cfg(target_os = "macos")]
+    if window::is_clipboard_window_pinned() {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let _ = window::macos::make_clipboard_panel_key(&app);
+    }
+
+    Ok(Some(item.id))
 }
 
 #[cfg(test)]
@@ -1773,7 +4096,12 @@ mod tests {
     fn image_actions_include_save_image() {
         let actions = compute_available_actions(&image_item());
 
+        assert!(actions.contains(&ClipboardAction::ViewImage));
         assert!(actions.contains(&ClipboardAction::SaveImage));
+        assert!(actions.contains(&ClipboardAction::DecodeQr));
+        if cfg!(target_os = "windows") {
+            assert!(actions.contains(&ClipboardAction::OcrImage));
+        }
     }
 
     #[test]
@@ -1781,6 +4109,45 @@ mod tests {
         let actions = compute_available_actions(&text_item(None, false));
 
         assert!(!actions.contains(&ClipboardAction::SaveImage));
+        assert!(actions.contains(&ClipboardAction::EditText));
+        assert!(actions.contains(&ClipboardAction::TransformText));
+        assert!(actions.contains(&ClipboardAction::ShowQrCode));
+    }
+
+    #[test]
+    fn apply_text_transform_covers_formatting_and_encoding_roundtrips() {
+        assert_eq!(
+            apply_text_transform("  a  \n  b  \n", TextTransformKind::TrimWhitespace).unwrap(),
+            "a\nb"
+        );
+        assert_eq!(
+            apply_text_transform(
+                "line1\n\n\nline2\n\n",
+                TextTransformKind::CollapseBlankLines
+            )
+            .unwrap(),
+            "line1\n\nline2"
+        );
+        assert_eq!(
+            apply_text_transform(r#"{"b":1,"a":2}"#, TextTransformKind::JsonPretty).unwrap(),
+            "{\n  \"a\": 2,\n  \"b\": 1\n}"
+        );
+        assert_eq!(
+            apply_text_transform("{\n  \"a\": 1\n}", TextTransformKind::JsonMinify).unwrap(),
+            r#"{"a":1}"#
+        );
+        let encoded_url =
+            apply_text_transform("hello 世界!", TextTransformKind::UrlEncode).unwrap();
+        assert_eq!(
+            apply_text_transform(&encoded_url, TextTransformKind::UrlDecode).unwrap(),
+            "hello 世界!"
+        );
+        let b64 = apply_text_transform("EcoPaste", TextTransformKind::Base64Encode).unwrap();
+        assert_eq!(b64, "RWNvUGFzdGU=");
+        assert_eq!(
+            apply_text_transform(&b64, TextTransformKind::Base64Decode).unwrap(),
+            "EcoPaste"
+        );
     }
 
     #[test]
@@ -1805,5 +4172,69 @@ mod tests {
                 "should reject: {bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn extended_text_transforms_handle_lines_entities_and_extraction() {
+        assert_eq!(
+            apply_text_transform("b\na\nb\nc\na", TextTransformKind::DedupeLines).unwrap(),
+            "b\na\nc"
+        );
+        assert_eq!(
+            apply_text_transform("c\na\nb", TextTransformKind::SortLinesAsc).unwrap(),
+            "a\nb\nc"
+        );
+        assert_eq!(
+            apply_text_transform("a\nc\nb", TextTransformKind::SortLinesDesc).unwrap(),
+            "c\nb\na"
+        );
+        assert_eq!(
+            apply_text_transform(
+                "Visit (https://example.com/a_(b)), or http://foo.bar/x; repeat https://example.com/a_(b).",
+                TextTransformKind::ExtractUrls
+            )
+            .unwrap(),
+            "https://example.com/a_(b)\nhttp://foo.bar/x"
+        );
+        assert_eq!(
+            apply_text_transform(
+                "hosts 192.168.1.1, 999.0.0.1, 10.0.0.2 and 192.168.1.1",
+                TextTransformKind::ExtractIps
+            )
+            .unwrap(),
+            "192.168.1.1\n10.0.0.2"
+        );
+        assert_eq!(
+            apply_text_transform(
+                "Contact a@b.com or User+1@Sub.Example.org & a@b.com",
+                TextTransformKind::ExtractEmails
+            )
+            .unwrap(),
+            "a@b.com\nUser+1@Sub.Example.org"
+        );
+        assert_eq!(
+            apply_text_transform(
+                "# Title\n<p>Hello <b>world</b> &amp; [docs](https://a.test)</p>\n- **item** `code`",
+                TextTransformKind::StripHtmlMarkdown
+            )
+            .unwrap(),
+            "Title\n\nHello world & docs\n\nitem code"
+        );
+    }
+
+    #[test]
+    fn stitch_rgba_images_lays_out_vertical_and_horizontal() {
+        let img1 = image::RgbaImage::from_pixel(10, 20, image::Rgba([255, 0, 0, 255]));
+        let img2 = image::RgbaImage::from_pixel(30, 12, image::Rgba([0, 255, 0, 255]));
+
+        let (v_bytes, vw, vh) =
+            stitch_rgba_images(&[img1.clone(), img2.clone()], StitchDirection::Vertical).unwrap();
+        assert_eq!((vw, vh), (30, 32));
+        assert!(!v_bytes.is_empty());
+
+        let (h_bytes, hw, hh) =
+            stitch_rgba_images(&[img1, img2], StitchDirection::Horizontal).unwrap();
+        assert_eq!((hw, hh), (40, 20));
+        assert!(!h_bytes.is_empty());
     }
 }

@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::db::models::ClipboardItemSort;
+use crate::db::models::{ClipboardItemSort, ClipboardKind};
 
 pub const WINDOW_OPEN_SELECTION_PRESERVE: &str = "preserve";
 pub const WINDOW_OPEN_SELECTION_ALL: &str = "all";
@@ -75,6 +75,8 @@ pub enum OnboardingLegacyImportType {
 pub struct Appearance {
     pub theme: Theme,
     pub language: Language,
+    pub compact_mode: bool,
+    pub window_opacity: u8,
 }
 
 impl Default for Appearance {
@@ -82,6 +84,8 @@ impl Default for Appearance {
         Self {
             theme: Theme::Auto,
             language: Language::ZhCN,
+            compact_mode: false,
+            window_opacity: 100,
         }
     }
 }
@@ -124,6 +128,12 @@ pub struct Shortcuts {
     pub open_clipboard: String,
     /// 全局：打开偏好设置窗口。
     pub open_preference: String,
+    /// 全局：一键纯文本粘贴当前剪贴板内容。
+    pub paste_plain_global: String,
+    /// 全局：暂停或恢复剪贴板监听。
+    pub toggle_listen: String,
+    /// 全局：从顺序粘贴队列出栈并粘贴下一条。
+    pub paste_stack_next: String,
     /// 仅 Windows：用 Win+V 唤起剪贴板窗口，替代系统剪贴板历史面板。默认关闭。
     pub win_v: bool,
 }
@@ -133,7 +143,47 @@ impl Default for Shortcuts {
         Self {
             open_clipboard: "Alt+C".into(),
             open_preference: "Alt+X".into(),
+            paste_plain_global: String::new(),
+            toggle_listen: String::new(),
+            paste_stack_next: String::new(),
             win_v: false,
+        }
+    }
+}
+
+/// 智能自动归类规则：当新采集的剪贴板记录匹配全部非空条件时，自动赋予 `group_id`。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AutoGroupRule {
+    pub id: String,
+    pub enabled: bool,
+    pub name: String,
+    pub group_id: String,
+    pub kind: Option<ClipboardKind>,
+    pub source_app_id: Option<String>,
+    pub keyword: Option<String>,
+    pub is_regex: bool,
+}
+
+/// 定时自动备份设置。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AutoBackupSettings {
+    pub enabled: bool,
+    pub interval_days: u32,
+    pub target_dir: String,
+    pub max_keep: u32,
+    pub last_backup_at: Option<String>,
+}
+
+impl Default for AutoBackupSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            interval_days: 7,
+            target_dir: String::new(),
+            max_keep: 5,
+            last_backup_at: None,
         }
     }
 }
@@ -151,6 +201,8 @@ pub struct Clipboard {
     pub preview: Preview,
     pub feedback: Feedback,
     pub filters: Filters,
+    pub auto_group_rules: Vec<AutoGroupRule>,
+    pub auto_backup: AutoBackupSettings,
 }
 
 /// 剪贴板内容类型采集开关。关闭后监听与手动读取都不入库对应类型。
@@ -166,6 +218,16 @@ pub struct Capture {
     pub max_text_mb: u32,
     /// 图片最大收录大小，单位 MB。`0` = 不限制。
     pub max_image_mb: u32,
+    /// Windows：新截图入库后在后台低优先级自动离线 OCR 并写入 FTS 全文索引。
+    pub ocr_auto_index: bool,
+    /// 是否记录软件内发起的新复制（如预览/弹窗内 Ctrl+C、OCR、裁切/打码、合并等），默认关闭。
+    pub record_internal_copy: bool,
+    /// 大图入库前按尺寸缩放并高压缩比重新编码 PNG，减少磁盘占用。
+    pub compress_large_images: bool,
+    /// 触发自动压缩的原图体积阈值，单位 MB（默认 2 MB）。
+    pub compress_image_threshold_mb: u32,
+    /// 自动压缩时的最长边像素上限（默认 2560 px）。
+    pub compress_image_max_dimension: u32,
     /// 剪贴板同时提供多种表示时的采集优先级。
     pub order: Vec<CaptureKind>,
 }
@@ -180,6 +242,11 @@ impl Default for Capture {
             files: true,
             max_text_mb: 4,
             max_image_mb: 100,
+            ocr_auto_index: false,
+            record_internal_copy: false,
+            compress_large_images: false,
+            compress_image_threshold_mb: 2,
+            compress_image_max_dimension: 2560,
             order: CaptureKind::default_order(),
         }
     }
@@ -252,13 +319,15 @@ impl CaptureKind {
 }
 
 /// 隐私保护设置。命中规则的内容可分别控制是否收录、是否脱敏展示。
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Sensitive {
     /// 命中高置信密钥 / Token 时是否保存到历史记录。
     pub collect_secrets: bool,
     /// 已保存的敏感内容是否在列表与预览中脱敏展示。
     pub redact_secrets: bool,
+    /// 用户自定义敏感过滤词或 `/regex/` 规则。
+    pub custom_patterns: Vec<String>,
 }
 
 impl Default for Sensitive {
@@ -266,6 +335,7 @@ impl Default for Sensitive {
         Self {
             collect_secrets: true,
             redact_secrets: true,
+            custom_patterns: Vec::new(),
         }
     }
 }
@@ -352,6 +422,8 @@ pub struct Content {
     /// 开启后已收藏条目仅能在收藏分组删除，普通条目不受影响。
     pub delete_favorite_items_only_in_favorite_group: bool,
     pub auto_favorite: bool,
+    /// 批量导出或分组导出时是否优先用条目备注作为文件名。
+    pub export_use_note_as_filename: bool,
     /// 从历史中复制 / 粘贴时，是否刷新使用次数与 `updated_at`。
     pub update_on_reuse: bool,
     /// 历史列表默认排序，和 `ClipboardItemQuery.sort` 使用同一套契约字面量。
@@ -379,6 +451,7 @@ impl Default for Content {
             delete_pinned_confirm: true,
             delete_favorite_items_only_in_favorite_group: true,
             auto_favorite: false,
+            export_use_note_as_filename: true,
             update_on_reuse: false,
             sort: ClipboardItemSort::UpdatedAt,
             item_actions: vec![
@@ -393,6 +466,8 @@ impl Default for Content {
                 ItemAction::PastePath,
                 ItemAction::Copy,
                 ItemAction::CopyPlain,
+                ItemAction::ViewImage,
+                ItemAction::OcrImage,
                 ItemAction::OpenLink,
                 ItemAction::SendEmail,
                 ItemAction::Reveal,
@@ -466,6 +541,8 @@ pub enum ItemAction {
     PastePath,
     Copy,
     CopyPlain,
+    ViewImage,
+    OcrImage,
     OpenLink,
     SendEmail,
     Reveal,
@@ -574,6 +651,8 @@ pub struct Window {
     pub lightweight_mode: bool,
     /// 非剪贴板窗口隐藏后释放 WebView 的空闲秒数。
     pub idle_destroy_seconds: u32,
+    /// 窗口固定并贴近屏幕左右边缘时，鼠标移出后自动隐藏成窄条，移入再滑出。
+    pub edge_auto_hide: bool,
 }
 
 impl Default for Window {
@@ -586,6 +665,7 @@ impl Default for Window {
             select_group_on_open: WINDOW_OPEN_SELECTION_PRESERVE.to_owned(),
             lightweight_mode: true,
             idle_destroy_seconds: 60,
+            edge_auto_hide: false,
         }
     }
 }

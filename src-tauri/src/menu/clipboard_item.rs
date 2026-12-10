@@ -30,6 +30,8 @@ pub enum ClipboardMenuAction {
     PasteAsPlainText,
     PasteAsPath,
     Copy,
+    ViewImage,
+    OcrImage,
     SaveImage,
     OpenLink,
     SendEmail,
@@ -39,6 +41,10 @@ pub enum ClipboardMenuAction {
     TogglePinned,
     MoveToGroup,
     EditNote,
+    EditText,
+    TransformText,
+    ShowQrCode,
+    DecodeQr,
     Delete,
 }
 
@@ -58,6 +64,8 @@ impl ClipboardMenuAction {
             Self::PasteAsPlainText => Key::PasteAsPlainText,
             Self::PasteAsPath => Key::PasteAsPath,
             Self::Copy => Key::Copy,
+            Self::ViewImage => Key::ViewImage,
+            Self::OcrImage => Key::OcrImage,
             Self::SaveImage => Key::SaveImage,
             Self::OpenLink => Key::OpenLink,
             Self::SendEmail => Key::SendEmail,
@@ -85,6 +93,10 @@ impl ClipboardMenuAction {
                     Key::AddNote
                 }
             }
+            Self::EditText => Key::EditText,
+            Self::TransformText => Key::TransformText,
+            Self::ShowQrCode => Key::ShowQrCode,
+            Self::DecodeQr => Key::DecodeQr,
             Self::Delete => Key::Delete,
         };
 
@@ -97,7 +109,7 @@ impl ClipboardMenuAction {
             Self::Paste => Some("Enter"),
             Self::PasteAsPlainText | Self::PasteAsPath => Some("CmdOrCtrl+Enter"),
             Self::Copy => Some("CmdOrCtrl+C"),
-            Self::SaveImage => None,
+            Self::ViewImage | Self::OcrImage | Self::SaveImage => None,
             Self::OpenLink | Self::SendEmail | Self::RevealInFinder | Self::RevealInExplorer => {
                 Some("CmdOrCtrl+O")
             }
@@ -105,9 +117,36 @@ impl ClipboardMenuAction {
             Self::TogglePinned => Some("CmdOrCtrl+T"),
             Self::MoveToGroup => None,
             Self::EditNote => Some("CmdOrCtrl+M"),
+            Self::EditText | Self::TransformText | Self::ShowQrCode | Self::DecodeQr => None,
             Self::Delete => Some("CmdOrCtrl+Backspace"),
         }
     }
+}
+
+/// 右键「移动到分组」子菜单中的「移出分组」保留项标识。
+pub(super) const UNGROUPED_MENU_ID: &str = "__ungrouped__";
+
+/// 右键「快速转换」二级子菜单项列表（与 `TextTransformKind` 的 camelCase 名对齐）。
+pub(super) fn transform_submenu_entries(lang: Language) -> Vec<(&'static str, &'static str)> {
+    use crate::i18n::clipboard_menu::Key;
+    const SPECS: &[(&str, Key)] = &[
+        ("trimWhitespace", Key::TransformTrimWhitespace),
+        ("collapseBlankLines", Key::TransformCollapseBlankLines),
+        ("jsonPretty", Key::TransformJsonPretty),
+        ("jsonMinify", Key::TransformJsonMinify),
+        ("urlDecode", Key::TransformUrlDecode),
+        ("base64Decode", Key::TransformBase64Decode),
+        ("dedupeLines", Key::TransformDedupeLines),
+        ("sortLinesAsc", Key::TransformSortLinesAsc),
+        ("extractUrls", Key::TransformExtractUrls),
+        ("extractIps", Key::TransformExtractIps),
+        ("extractEmails", Key::TransformExtractEmails),
+        ("stripHtmlMarkdown", Key::TransformStripHtmlMarkdown),
+    ];
+    SPECS
+        .iter()
+        .map(|(id, key)| (*id, crate::i18n::clipboard_menu::label(lang, *key)))
+        .collect()
 }
 
 /// 视觉分组：组间插入分隔线，组内顺序与组顺序即菜单展示顺序。两端共用。
@@ -117,6 +156,12 @@ pub(super) const ACTION_GROUPS: &[&[ClipboardMenuAction]] = &[
         ClipboardMenuAction::PasteAsPlainText,
         ClipboardMenuAction::PasteAsPath,
         ClipboardMenuAction::Copy,
+        ClipboardMenuAction::EditText,
+        ClipboardMenuAction::TransformText,
+        ClipboardMenuAction::ViewImage,
+        ClipboardMenuAction::OcrImage,
+        ClipboardMenuAction::DecodeQr,
+        ClipboardMenuAction::ShowQrCode,
         ClipboardMenuAction::SaveImage,
     ],
     &[
@@ -204,6 +249,7 @@ mod native {
     /// 菜单项 id 前缀；`on_menu_event` 按前缀分流到本模块，避免与托盘菜单 id 冲突。
     const MENU_PREFIX: &str = "cim::";
     const MOVE_GROUP_PREFIX: &str = "cim::moveToGroup::";
+    const TRANSFORM_TEXT_PREFIX: &str = "cim::transformText::";
 
     impl ClipboardMenuAction {
         fn id(self) -> &'static str {
@@ -212,6 +258,8 @@ mod native {
                 Self::PasteAsPlainText => "cim::pasteAsPlainText",
                 Self::PasteAsPath => "cim::pasteAsPath",
                 Self::Copy => "cim::copy",
+                Self::ViewImage => "cim::viewImage",
+                Self::OcrImage => "cim::ocrImage",
                 Self::SaveImage => "cim::saveImage",
                 Self::OpenLink => "cim::openLink",
                 Self::SendEmail => "cim::sendEmail",
@@ -221,6 +269,10 @@ mod native {
                 Self::TogglePinned => "cim::togglePinned",
                 Self::MoveToGroup => "cim::moveToGroup",
                 Self::EditNote => "cim::editNote",
+                Self::EditText => "cim::editText",
+                Self::TransformText => "cim::transformText",
+                Self::ShowQrCode => "cim::showQrCode",
+                Self::DecodeQr => "cim::decodeQr",
                 Self::Delete => "cim::delete",
             }
         }
@@ -231,6 +283,12 @@ mod native {
                 ClipboardMenuAction::PasteAsPlainText,
                 ClipboardMenuAction::PasteAsPath,
                 ClipboardMenuAction::Copy,
+                ClipboardMenuAction::EditText,
+                ClipboardMenuAction::TransformText,
+                ClipboardMenuAction::ViewImage,
+                ClipboardMenuAction::OcrImage,
+                ClipboardMenuAction::DecodeQr,
+                ClipboardMenuAction::ShowQrCode,
                 ClipboardMenuAction::SaveImage,
                 ClipboardMenuAction::OpenLink,
                 ClipboardMenuAction::SendEmail,
@@ -245,6 +303,9 @@ mod native {
             if id.starts_with(MOVE_GROUP_PREFIX) {
                 return Some(ClipboardMenuAction::MoveToGroup);
             }
+            if id.starts_with(TRANSFORM_TEXT_PREFIX) {
+                return Some(ClipboardMenuAction::TransformText);
+            }
 
             ALL.iter().copied().find(|a| a.id() == id)
         }
@@ -254,8 +315,15 @@ mod native {
         format!("{MOVE_GROUP_PREFIX}{group_id}")
     }
 
-    fn group_id_from_menu_id(menu_id: &str) -> Option<String> {
-        menu_id.strip_prefix(MOVE_GROUP_PREFIX).map(str::to_owned)
+    fn transform_mode_id(mode: &str) -> String {
+        format!("{TRANSFORM_TEXT_PREFIX}{mode}")
+    }
+
+    fn submenu_payload_from_menu_id(menu_id: &str) -> Option<String> {
+        menu_id
+            .strip_prefix(MOVE_GROUP_PREFIX)
+            .or_else(|| menu_id.strip_prefix(TRANSFORM_TEXT_PREFIX))
+            .map(str::to_owned)
     }
 
     /// 当前活跃的菜单 + 正在弹菜单的目标项 id；菜单持有到下次 popup 前替换，
@@ -356,8 +424,24 @@ mod native {
                 if action == ClipboardMenuAction::MoveToGroup {
                     let submenu = build_group_submenu(
                         app,
+                        lang,
                         &request.groups,
                         request.current_group_id.as_deref(),
+                        action.label(
+                            lang,
+                            request.is_favorite,
+                            request.is_pinned,
+                            request.has_note,
+                        ),
+                    )?;
+                    entries.push(Entry::Submenu(submenu));
+                    continue;
+                }
+
+                if action == ClipboardMenuAction::TransformText {
+                    let submenu = build_transform_submenu(
+                        app,
+                        lang,
                         action.label(
                             lang,
                             request.is_favorite,
@@ -407,11 +491,12 @@ mod native {
 
     fn build_group_submenu(
         app: &AppHandle,
+        lang: Language,
         groups: &[ClipboardMenuGroup],
         current_group_id: Option<&str>,
         label: &str,
     ) -> Result<Submenu<Wry>> {
-        let items = groups
+        let checks = groups
             .iter()
             .map(|group| {
                 let checked = current_group_id == Some(group.id.as_str());
@@ -427,13 +512,63 @@ mod native {
                 .with_context(|| format!("build move group menu item {}", group.id))
             })
             .collect::<anyhow::Result<Vec<_>>>()?;
+
+        let mut sep: Option<PredefinedMenuItem<Wry>> = None;
+        let mut ungrouped_item: Option<MenuItem<Wry>> = None;
+        if current_group_id.is_some() && !groups.is_empty() {
+            sep =
+                Some(PredefinedMenuItem::separator(app).context("build group submenu separator")?);
+            ungrouped_item = Some(
+                MenuItem::with_id(
+                    app,
+                    move_group_id(super::UNGROUPED_MENU_ID),
+                    crate::i18n::clipboard_menu::label(
+                        lang,
+                        crate::i18n::clipboard_menu::Key::RemoveFromGroup,
+                    ),
+                    true,
+                    None::<&str>,
+                )
+                .context("build ungrouped move menu item")?,
+            );
+        }
+
+        let mut refs: Vec<&dyn IsMenuItem<Wry>> = checks
+            .iter()
+            .map(|item| item as &dyn IsMenuItem<Wry>)
+            .collect();
+        if let Some(sep_ref) = sep.as_ref() {
+            refs.push(sep_ref as &dyn IsMenuItem<Wry>);
+        }
+        if let Some(ungrouped_ref) = ungrouped_item.as_ref() {
+            refs.push(ungrouped_ref as &dyn IsMenuItem<Wry>);
+        }
+
+        Submenu::with_items(app, label, true, &refs)
+            .context("build move group submenu")
+            .map_err(Into::into)
+    }
+
+    fn build_transform_submenu(
+        app: &AppHandle,
+        lang: Language,
+        label: &str,
+    ) -> Result<Submenu<Wry>> {
+        let items = super::transform_submenu_entries(lang)
+            .into_iter()
+            .map(|(mode, title)| {
+                MenuItem::with_id(app, transform_mode_id(mode), title, true, None::<&str>)
+                    .with_context(|| format!("build transform menu item {mode}"))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+
         let refs: Vec<&dyn IsMenuItem<Wry>> = items
             .iter()
             .map(|item| item as &dyn IsMenuItem<Wry>)
             .collect();
 
         Submenu::with_items(app, label, true, &refs)
-            .context("build move group submenu")
+            .context("build transform text submenu")
             .map_err(Into::into)
     }
 
@@ -460,7 +595,7 @@ mod native {
         let payload = MenuActionPayload {
             action,
             item_id,
-            group_id: group_id_from_menu_id(menu_id),
+            group_id: submenu_payload_from_menu_id(menu_id),
         };
         let Some(main) = app.get_webview_window(CLIPBOARD_WINDOW_LABEL) else {
             log::warn!("clipboard window missing on clipboard menu dispatch");

@@ -6,6 +6,7 @@ import type { TFunction } from "i18next";
 import type { FC } from "react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useSnapshot } from "valtio";
 import {
   acquireWindowKeepalive,
   type ChangeStorageLocationResult,
@@ -16,12 +17,14 @@ import {
   getWindowLifecycleSnapshot,
   inspectHistoryBackup,
   listClipboardGroups,
+  openAutoBackupDirectory,
   openExternalUrl,
   openOnboarding,
   openPreferenceDirectory,
   openUpdateWindow,
   releaseWindowKeepalive,
   resetStorageLocation,
+  runAutoBackupNow,
   type StorageLocation,
   type WindowLifecyclePhase,
   type WindowLifecycleSnapshot,
@@ -29,19 +32,27 @@ import {
 import CustomIconButton from "@/components/CustomIconButton";
 import { GITHUB_URL } from "@/constants/urls";
 import { WINDOW_LABEL } from "@/constants/windows";
-import { resetSettings } from "@/stores/settings";
+import {
+  resetSettings,
+  settingsState,
+  updateSettings,
+} from "@/stores/settings";
 import type { ClipboardGroupRecord } from "@/types/clipboard";
-import { getModalApi } from "@/utils/feedback";
+import { getMessageApi, getModalApi } from "@/utils/feedback";
 import { log } from "@/utils/log";
 import type { PreferenceSetting } from "../../types/preferences";
 import { translatePreferenceControlLabel } from "../../utils/preferenceI18n";
+import AutoGroupRulesModal from "../AutoGroupRulesModal";
 import BackupExportModal from "../BackupExportModal";
 import ClipboardGroupManagerModal from "../ClipboardGroupManagerModal";
+import StorageMaintenanceModal from "../StorageMaintenanceModal";
 import ControlFrame from "./ControlFrame";
 
 const BACKUP_EXTENSION = "ecopastebak";
 const ABOUT_CHECK_UPDATES_SETTING_ID = "about.checkUpdates";
 const ABOUT_GITHUB_SETTING_ID = "about.github";
+const AUTO_BACKUP_DIR_SETTING_ID = "backup.autoBackupDir";
+const AUTO_GROUP_RULES_SETTING_ID = "organizing.autoGroupRules";
 const CLEAN_CACHE_SETTING_ID = "localData.cleanCache";
 const CUSTOM_GROUPS_SETTING_ID = "organizing.customGroups";
 const DATA_DIRECTORY_SETTING_ID = "localData.dataDirectory";
@@ -50,6 +61,8 @@ const IMPORT_BACKUP_SETTING_ID = "backup.importHistory";
 const LOG_DIRECTORY_SETTING_ID = "localData.logDirectory";
 const REOPEN_ONBOARDING_SETTING_ID = "control.reopenOnboarding";
 const RESET_PREFERENCES_SETTING_ID = "diagnostics.resetPreferences";
+const RUN_AUTO_BACKUP_NOW_SETTING_ID = "backup.runAutoBackupNow";
+const STORAGE_MAINTENANCE_SETTING_ID = "localData.storageMaintenance";
 const WINDOW_LIFECYCLE_SETTING_ID = "diagnostics.windowLifecycle";
 const WINDOW_LIFECYCLE_I18N_PREFIX =
   "schema.settings.diagnostics.windowLifecycle";
@@ -100,9 +113,12 @@ interface ActionControlProps {
 const ActionControl: FC<ActionControlProps> = (props) => {
   const { t } = useTranslation(["preferences", "common"]);
   const { disabled, setting, storageLocation, onActionComplete } = props;
+  const settings = useSnapshot(settingsState);
   const [loading, setLoading] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [groupManagerOpen, setGroupManagerOpen] = useState(false);
+  const [autoGroupRulesOpen, setAutoGroupRulesOpen] = useState(false);
+  const [storageMaintenanceOpen, setStorageMaintenanceOpen] = useState(false);
   const [groupManagerGroups, setGroupManagerGroups] = useState<
     ClipboardGroupRecord[]
   >([]);
@@ -320,6 +336,60 @@ const ActionControl: FC<ActionControlProps> = (props) => {
     markActionComplete();
   };
 
+  const pickAutoBackupDirectory = async () => {
+    setLoading(true);
+    try {
+      const selected = await runWithKeepalive("pick-auto-backup-dir", () => {
+        return open({
+          directory: true,
+          multiple: false,
+          title: t("preferences:autoBackup.pickTitle"),
+        });
+      });
+      if (!selected || Array.isArray(selected)) return;
+
+      await updateSettings({
+        clipboard: {
+          autoBackup: {
+            targetDir: selected,
+          },
+        },
+      });
+      markActionComplete();
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const resetAutoBackupDirectory = async () => {
+    setLoading(true);
+    try {
+      await updateSettings({
+        clipboard: {
+          autoBackup: {
+            targetDir: "",
+          },
+        },
+      });
+      markActionComplete();
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const triggerAutoBackupNow = async () => {
+    setLoading(true);
+    try {
+      const path = await runWithKeepalive("run-auto-backup", runAutoBackupNow);
+      getMessageApi().success(
+        t("preferences:autoBackup.backupCreated", { path }),
+      );
+      markActionComplete();
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleClick = async () => {
     if (setting.id === ABOUT_CHECK_UPDATES_SETTING_ID) {
       await runWithKeepalive("open-update-window", openUpdateWindow);
@@ -347,6 +417,21 @@ const ActionControl: FC<ActionControlProps> = (props) => {
 
     if (setting.id === CUSTOM_GROUPS_SETTING_ID) {
       await openGroupManager();
+      return;
+    }
+
+    if (setting.id === AUTO_GROUP_RULES_SETTING_ID) {
+      setAutoGroupRulesOpen(true);
+      return;
+    }
+
+    if (setting.id === STORAGE_MAINTENANCE_SETTING_ID) {
+      setStorageMaintenanceOpen(true);
+      return;
+    }
+
+    if (setting.id === RUN_AUTO_BACKUP_NOW_SETTING_ID) {
+      await triggerAutoBackupNow();
       return;
     }
 
@@ -437,6 +522,56 @@ const ActionControl: FC<ActionControlProps> = (props) => {
     );
   }
 
+  if (setting.id === AUTO_BACKUP_DIR_SETTING_ID) {
+    const targetDir = settings.clipboard.autoBackup.targetDir;
+    const hasCustomDir = targetDir.trim().length > 0;
+
+    return (
+      <ControlFrame>
+        <Space.Compact>
+          <Tooltip
+            title={
+              hasCustomDir
+                ? targetDir
+                : t("preferences:autoBackup.defaultDirHint")
+            }
+          >
+            <Button
+              disabled={disabled || loading}
+              loading={loading}
+              onClick={pickAutoBackupDirectory}
+            >
+              {hasCustomDir
+                ? t("preferences:autoBackup.changeDir")
+                : t("preferences:autoBackup.chooseDir")}
+            </Button>
+          </Tooltip>
+
+          <Tooltip title={t("preferences:autoBackup.resetDir")}>
+            <CustomIconButton
+              disabled={disabled || loading || !hasCustomDir}
+              icon={<i aria-hidden="true" className="i-lucide:rotate-ccw" />}
+              loading={loading}
+              onClick={resetAutoBackupDirectory}
+              type="default"
+            />
+          </Tooltip>
+
+          <Tooltip title={t("preferences:autoBackup.openDir")}>
+            <CustomIconButton
+              disabled={disabled || loading}
+              icon={<i aria-hidden="true" className="i-lucide:folder-open" />}
+              onClick={() => {
+                void openAutoBackupDirectory();
+              }}
+              type="default"
+            />
+          </Tooltip>
+        </Space.Compact>
+      </ControlFrame>
+    );
+  }
+
   return (
     <>
       <ControlFrame>
@@ -464,6 +599,27 @@ const ActionControl: FC<ActionControlProps> = (props) => {
           onCancel={closeGroupManager}
           onSaved={handleGroupManagerSaved}
           open={groupManagerOpen}
+        />
+      ) : null}
+
+      {setting.id === AUTO_GROUP_RULES_SETTING_ID ? (
+        <AutoGroupRulesModal
+          onCancel={() => {
+            setAutoGroupRulesOpen(false);
+          }}
+          open={autoGroupRulesOpen}
+        />
+      ) : null}
+
+      {setting.id === STORAGE_MAINTENANCE_SETTING_ID ? (
+        <StorageMaintenanceModal
+          onCancel={() => {
+            setStorageMaintenanceOpen(false);
+          }}
+          onMutated={() => {
+            markActionComplete();
+          }}
+          open={storageMaintenanceOpen}
         />
       ) : null}
 

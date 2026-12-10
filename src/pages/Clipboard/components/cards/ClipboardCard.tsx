@@ -1,11 +1,22 @@
-import type { DragEvent, FC, MouseEvent, PointerEvent, Ref } from "react";
-import { useState } from "react";
+import { useUnmount } from "ahooks";
+import { Checkbox } from "antd";
+import type { FC, MouseEvent, PointerEvent, Ref, SyntheticEvent } from "react";
+import { memo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { popupClipboardItemMenu, startDragClipboardItem } from "@/commands";
+import {
+  popupClipboardItemMenu,
+  revealSensitiveClipboardItemText,
+} from "@/commands";
 import AssetImage from "@/components/AssetImage";
+import ClipboardGroupIcon from "@/components/ClipboardGroupIcon";
 import KeyHint from "@/components/KeyHint";
+import Tooltip from "@/components/Tooltip";
 import type { ItemActionLabels } from "@/constants/itemActions";
-import type { ClipboardAction, ClipboardItem } from "@/types/clipboard";
+import type {
+  ClipboardAction,
+  ClipboardGroupRecord,
+  ClipboardItem,
+} from "@/types/clipboard";
 import type { ItemAction } from "@/types/settings";
 import { cn } from "@/utils/cn";
 import { isMac } from "@/utils/is";
@@ -16,8 +27,14 @@ import NoteContentSwitcher from "./NoteContentSwitcher";
 import TextCard from "./TextCard";
 
 interface ClipboardCardProps {
+  compact?: boolean;
+  gridMode?: boolean;
   item: ClipboardItem;
+  groupRecord?: ClipboardGroupRecord;
   isSelected?: boolean;
+  selectionMode?: boolean;
+  isChecked?: boolean;
+  onToggleCheck?: (event: MouseEvent<HTMLElement>) => void;
   /**
    * 快捷键提示字符（"1"–"9" / "0"），存在时在 app 图标上叠加 KeyHint；
    * 按下修饰键（macOS ⌘ / Windows Ctrl）+ 该数字键触发快速粘贴。
@@ -35,6 +52,7 @@ interface ClipboardCardProps {
    * 点击 URL / Email 文本时打开外部链接。
    */
   onOpenLink?: () => void;
+  onPointerDown?: (event: PointerEvent<HTMLDivElement>) => void;
   onPointerEnter?: (event: PointerEvent<HTMLDivElement>) => void;
   onPointerLeave?: () => void;
   onPointerMove?: (event: PointerEvent<HTMLDivElement>) => void;
@@ -45,6 +63,7 @@ interface ClipboardCardProps {
   quickActions?: ItemAction[];
   quickActionLabels?: ItemActionLabels;
   onQuickAction?: (action: ItemAction) => Promise<void> | void;
+  onViewImage?: () => void;
   showOriginalOnHover?: boolean;
   rootRef?: Ref<HTMLDivElement>;
 }
@@ -57,12 +76,19 @@ interface ClipboardCardProps {
  */
 const ClipboardCard: FC<ClipboardCardProps> = (props) => {
   const {
+    compact = false,
+    gridMode = false,
     item,
+    groupRecord,
     isSelected,
+    selectionMode = false,
+    isChecked = false,
+    onToggleCheck,
     hintKey,
     onQuickPaste,
     isLinkActive,
     onOpenLink,
+    onPointerDown,
     onPointerEnter,
     onPointerLeave,
     onPointerMove,
@@ -73,39 +99,83 @@ const ClipboardCard: FC<ClipboardCardProps> = (props) => {
     quickActions = [],
     quickActionLabels,
     onQuickAction,
+    onViewImage,
     showOriginalOnHover = true,
     rootRef,
   } = props;
   const { kind, sourceAppId, subKind, sourceAppIconPath, sourceAppName } = item;
   const { t } = useTranslation("clipboard");
   const [hovered, setHovered] = useState(false);
+  const [revealedText, setRevealedText] = useState<string | null>(null);
+  const revealTimerRef = useRef<number | null>(null);
   const typeKey = subKind ?? kind;
   const typeLabel = t(`types.${typeKey}`);
-  const body = renderBody(item, isLinkActive, onOpenLink);
+  const effectiveItem =
+    revealedText !== null ? { ...item, summary: revealedText } : item;
+  const body = renderBody(
+    effectiveItem,
+    !selectionMode && isLinkActive,
+    onOpenLink,
+    onViewImage,
+    gridMode,
+  );
   const showSensitiveIndicator = item.isSensitive && item.kind === "text";
   const showStatusIndicators = item.isPinned || showSensitiveIndicator;
+  const cardHighlighted = selectionMode ? isChecked : Boolean(isSelected);
+  const showHoverCheckbox =
+    !selectionMode && hovered && !isLinkActive && Boolean(onToggleCheck);
+
+  const clearRevealTimer = () => {
+    if (revealTimerRef.current === null) return;
+    window.clearTimeout(revealTimerRef.current);
+    revealTimerRef.current = null;
+  };
+
+  useUnmount(() => {
+    clearRevealTimer();
+  });
+
+  const handleToggleRevealSensitive = async (
+    event: MouseEvent<HTMLButtonElement>,
+  ) => {
+    event.preventDefault();
+    event.stopPropagation();
+
+    if (revealedText !== null) {
+      clearRevealTimer();
+      setRevealedText(null);
+      return;
+    }
+
+    const plain = await revealSensitiveClipboardItemText(item.id);
+    if (!plain) return;
+
+    clearRevealTimer();
+    setRevealedText(plain);
+    revealTimerRef.current = window.setTimeout(() => {
+      setRevealedText(null);
+      revealTimerRef.current = null;
+    }, 5000);
+  };
   const sourceAppIcon = sourceAppId ? (
     <AssetImage
       alt={sourceAppName}
       className="size-4"
+      draggable={false}
       src={sourceAppIconPath}
     />
   ) : (
     <img
       alt="EcoPaste"
       className="pointer-events-none size-4"
+      draggable={false}
       src={isMac ? "/logo-mac.png" : "/logo.png"}
     />
   );
 
-  const handleDragStart = async (event: DragEvent) => {
-    event.preventDefault();
-
-    await startDragClipboardItem(item.id);
-  };
-
   const handleContextMenu = async (event: MouseEvent) => {
     event.preventDefault();
+    if (selectionMode) return;
 
     const actions = availableActions ?? item.availableActions ?? [];
     const { isFavorite, isPinned, note } = item;
@@ -132,22 +202,87 @@ const ClipboardCard: FC<ClipboardCardProps> = (props) => {
     onPointerLeave?.();
   };
 
+  const stopCheckboxEvent = (event: SyntheticEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+  };
+
+  const handleCheckboxClick = (event: MouseEvent<HTMLButtonElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+
+    onToggleCheck?.(event);
+  };
+
+  const handleCheckboxChange = () => {};
+
+  const renderSelectionCheckbox = () => {
+    return (
+      <button
+        aria-label={t("selection.selectItem")}
+        className="flex size-4 shrink-0 cursor-pointer items-center justify-center border-0 bg-transparent p-0"
+        onAuxClick={stopCheckboxEvent}
+        onClick={handleCheckboxClick}
+        onContextMenu={stopCheckboxEvent}
+        onDoubleClick={stopCheckboxEvent}
+        onMouseDown={stopCheckboxEvent}
+        onPointerDown={stopCheckboxEvent}
+        tabIndex={selectionMode ? 0 : -1}
+        type="button"
+      >
+        <Checkbox
+          checked={isChecked}
+          className="pointer-events-none"
+          onChange={handleCheckboxChange}
+          tabIndex={-1}
+        />
+      </button>
+    );
+  };
+
+  const renderLeadingIcon = () => {
+    if (selectionMode) {
+      return (
+        <>
+          {renderSelectionCheckbox()}
+          {sourceAppIcon}
+        </>
+      );
+    }
+
+    if (showHoverCheckbox) {
+      return renderSelectionCheckbox();
+    }
+
+    if (hintKey) {
+      return (
+        <KeyHint hintKey={hintKey} onKeyPress={onQuickPaste}>
+          {sourceAppIcon}
+        </KeyHint>
+      );
+    }
+
+    return sourceAppIcon;
+  };
+
   return (
     <div
-      aria-selected={isSelected}
+      aria-selected={cardHighlighted}
       className={cn(
-        "relative flex flex-col gap-1 overflow-hidden rounded-2 border border-ant-border-secondary p-2 transition-colors duration-150 ease-out motion-reduce:transition-none",
+        "relative flex flex-col overflow-hidden rounded-2 border border-ant-border-secondary transition-colors duration-100 ease-out motion-reduce:transition-none",
+        compact ? "gap-0.5 p-1.5" : "gap-1 p-2",
         {
-          "border-ant-primary bg-ant-blue-1": isSelected,
-          "border-ant-primary bg-ant-container": item.isPinned && !isSelected,
+          "border-ant-primary bg-ant-blue-1": cardHighlighted,
+          "border-ant-primary bg-ant-container":
+            item.isPinned && !cardHighlighted,
+          "h-full": gridMode,
         },
       )}
-      draggable
+      draggable={false}
       onAuxClick={onAuxClick}
       onContextMenu={handleContextMenu}
       onDoubleClick={onDoubleClick}
-      onDragStart={handleDragStart}
       onMouseDown={onMouseDown}
+      onPointerDown={onPointerDown}
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}
       onPointerMove={onPointerMove}
@@ -157,15 +292,58 @@ const ClipboardCard: FC<ClipboardCardProps> = (props) => {
     >
       <div className="flex items-center justify-between text-ant-secondary text-xs">
         <div className="flex min-w-0 items-center gap-1 overflow-hidden">
-          {hintKey ? (
-            <KeyHint hintKey={hintKey} onKeyPress={onQuickPaste}>
-              {sourceAppIcon}
-            </KeyHint>
-          ) : (
-            sourceAppIcon
-          )}
+          {renderLeadingIcon()}
 
           <span className="truncate">{typeLabel}</span>
+
+          {showSensitiveIndicator && (hovered || revealedText !== null) ? (
+            <Tooltip
+              title={
+                revealedText !== null
+                  ? t("sensitive.hideReveal")
+                  : t("sensitive.revealTemporarily")
+              }
+            >
+              <button
+                aria-label={t("sensitive.revealTemporarily")}
+                className={cn(
+                  "flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-1 border-0 bg-transparent p-0 text-ant-secondary transition-colors hover:bg-ant-fill-tertiary hover:text-ant-primary",
+                  {
+                    "text-ant-primary": revealedText !== null,
+                  },
+                )}
+                onAuxClick={stopCheckboxEvent}
+                onClick={handleToggleRevealSensitive}
+                onContextMenu={stopCheckboxEvent}
+                onDoubleClick={stopCheckboxEvent}
+                onMouseDown={stopCheckboxEvent}
+                onPointerDown={stopCheckboxEvent}
+                type="button"
+              >
+                <i
+                  aria-hidden="true"
+                  className={cn("text-xs!", {
+                    "i-lucide:eye": revealedText === null,
+                    "i-lucide:eye-off": revealedText !== null,
+                  })}
+                />
+              </button>
+            </Tooltip>
+          ) : null}
+
+          {groupRecord ? (
+            <span
+              className="inline-flex max-w-28 shrink-0 items-center gap-1 rounded-1 bg-ant-fill-tertiary px-1.5 py-0.5 text-[11px] text-ant-secondary"
+              title={groupRecord.name}
+            >
+              <ClipboardGroupIcon
+                className="size-3!"
+                icon={groupRecord.icon}
+                inheritColor
+              />
+              <span className="truncate">{groupRecord.name}</span>
+            </span>
+          ) : null}
         </div>
 
         <ClipboardQuickActions
@@ -173,7 +351,7 @@ const ClipboardCard: FC<ClipboardCardProps> = (props) => {
           labels={quickActionLabels}
           onQuickAction={onQuickAction}
           quickActions={quickActions}
-          visible={hovered}
+          visible={!selectionMode && hovered}
         />
       </div>
 
@@ -214,14 +392,22 @@ const renderBody = (
   item: ClipboardItem,
   isLinkActive?: boolean,
   onOpenLink?: () => void,
+  onViewImage?: () => void,
+  gridMode = false,
 ) => {
-  if (item.kind === "image") return <ImageCard {...item} />;
+  if (item.kind === "image") {
+    return (
+      <ImageCard {...item} gridMode={gridMode} onViewImage={onViewImage} />
+    );
+  }
 
-  if (item.kind === "files") return <FilesCard {...item} />;
+  if (item.kind === "files") {
+    return <FilesCard {...item} onViewImage={onViewImage} />;
+  }
 
   return (
     <TextCard {...item} isLinkActive={isLinkActive} onOpenLink={onOpenLink} />
   );
 };
 
-export default ClipboardCard;
+export default memo(ClipboardCard);

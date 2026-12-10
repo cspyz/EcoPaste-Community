@@ -4,8 +4,10 @@ use crate::i18n::keys::TrayKey as Key;
 pub fn label(key: Key) -> &'static str {
     match key {
         Key::Preference => "偏好设置",
-        Key::StartListening => "开启监听",
+        Key::ResumeListening => "恢复监听",
         Key::StopListening => "停止监听",
+        Key::Pause5Minutes => "暂停监听 5 分钟",
+        Key::Pause15Minutes => "暂停监听 15 分钟",
         Key::OpenSourceAddress => "开源地址",
         Key::CheckForUpdates => "检查更新",
         Key::Version => "版本",

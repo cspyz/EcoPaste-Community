@@ -1,11 +1,12 @@
 use anyhow::Context;
 use blake3::Hasher;
-use chrono::Utc;
-use sqlx::{QueryBuilder, Sqlite, SqlitePool};
+use chrono::{DateTime, Utc};
+use sqlx::{FromRow, QueryBuilder, Sqlite, SqlitePool};
 
-use crate::core::Result;
+use crate::core::{AppError, Result};
 use crate::db::models::{
-    ClipboardGroupFilter, ClipboardItem, ClipboardItemQuery, ClipboardItemSort, ClipboardKind,
+    ClipboardGroupFilter, ClipboardItem, ClipboardItemQuery, ClipboardItemSelectionEntry,
+    ClipboardItemSort, ClipboardKind, TrashedClipboardItem,
 };
 
 const SELECT_ITEM: &str = "SELECT id, kind, sub_kind, group_id, source_app_id, content, \
@@ -82,13 +83,13 @@ pub async fn upsert_item(pool: &SqlitePool, item: &ClipboardItem) -> Result<Upse
     })
 }
 
-/// 按 `content_hash` 查最近一条同内容记录（命中 `idx_clipboard_items_content_hash` 索引）。
+/// 按 `content_hash` 查最近一条未删除的同内容记录（命中 `idx_clipboard_items_content_hash` 索引）。
 pub async fn find_item_by_content_hash(
     pool: &SqlitePool,
     hash: &str,
 ) -> Result<Option<ClipboardItem>> {
     let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(SELECT_ITEM);
-    qb.push(" WHERE content_hash = ")
+    qb.push(" WHERE deleted_at IS NULL AND content_hash = ")
         .push_bind(hash.to_owned())
         .push(" ORDER BY created_at DESC LIMIT 1");
 
@@ -140,27 +141,43 @@ pub async fn insert_item(pool: &SqlitePool, item: &ClipboardItem) -> Result<()> 
 /// 本函数留给单元测试做断言。
 #[cfg(test)]
 pub async fn query_items(pool: &SqlitePool, q: &ClipboardItemQuery) -> Result<Vec<ClipboardItem>> {
+    if q.regex {
+        let (items, _) = query_items_page(pool, q).await?;
+        return Ok(items);
+    }
     fetch_items(pool, q, KeywordFilter::from_keyword(q.keyword.as_deref())).await
 }
 
 /// 列表 + 总数一次返回，供命令层组装 [`ClipboardItemPage`]：
 /// 一次 IPC 拿到「本页项 / 当前过滤下的总数 / 是否还有下一页」。
-/// `keyword` 按字符长度分流：≥3 走 FTS5（trigram 分词），1–2 走 `LIKE '%kw%'`
-/// （兜底短词；trigram 索引最短 3 字符，对 1–2 字符词永远 0 命中）。
+/// - `q.regex == true`：先按其余过滤条件拉取候选行并用忽略大小写的正则匹配；
+/// - `q.regex == false`：≥3 字符走 FTS5（trigram），1–2 字符走 `LIKE '%kw%'`。
 pub async fn query_items_page(
     pool: &SqlitePool,
     q: &ClipboardItemQuery,
 ) -> Result<(Vec<ClipboardItem>, i64)> {
+    if q.regex {
+        if let Some(pattern) = q
+            .keyword
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return query_items_page_regex(pool, q, pattern).await;
+        }
+    }
+
     let keyword = KeywordFilter::from_keyword(q.keyword.as_deref());
     let items = fetch_items(pool, q, keyword.clone()).await?;
     let total = fetch_items_count(pool, q, keyword).await?;
     Ok((items, total))
 }
 
-/// 按 `id` 查找单条记录，不存在时返回 `None`。
+/// 按 `id` 查找单条未删除记录，不存在或已在回收站时返回 `None`。
 pub async fn find_item_by_id(pool: &SqlitePool, id: &str) -> Result<Option<ClipboardItem>> {
     let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(SELECT_ITEM);
-    qb.push(" WHERE id = ").push_bind(id.to_owned());
+    qb.push(" WHERE deleted_at IS NULL AND id = ")
+        .push_bind(id.to_owned());
 
     let item = qb
         .build_query_as::<ClipboardItem>()
@@ -168,6 +185,144 @@ pub async fn find_item_by_id(pool: &SqlitePool, id: &str) -> Result<Option<Clipb
         .await
         .context("failed to find clipboard item by id")?;
     Ok(item)
+}
+
+/// 查询指定分组内全部媒体记录（仅 `image` 和 `files`），按指定排序规则返回完整字段。
+/// 不做分页截断，供分组本地导出使用；跳过 `text` 记录以免加载大段富文本。
+pub async fn list_group_media_items(
+    pool: &SqlitePool,
+    group_id: &str,
+    sort: ClipboardItemSort,
+) -> Result<Vec<ClipboardItem>> {
+    let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(SELECT_ITEM);
+    qb.push(" WHERE clipboard_items.deleted_at IS NULL AND clipboard_items.group_id = ")
+        .push_bind(group_id.to_owned())
+        .push(" AND clipboard_items.kind IN ('image', 'files')");
+    push_order_clause(&mut qb, sort);
+
+    let items = qb
+        .build_query_as::<ClipboardItem>()
+        .fetch_all(pool)
+        .await
+        .context("failed to list clipboard group media items")?;
+    Ok(items)
+}
+
+/// 按 id 集合查询媒体记录（仅 `image` 和 `files`），自动去重并按指定排序规则返回完整字段。
+pub async fn list_media_items_by_ids(
+    pool: &SqlitePool,
+    ids: &[String],
+    sort: ClipboardItemSort,
+) -> Result<Vec<ClipboardItem>> {
+    use std::collections::HashSet;
+
+    let mut seen = HashSet::with_capacity(ids.len());
+    let unique_ids: Vec<&str> = ids
+        .iter()
+        .map(String::as_str)
+        .filter(|id| seen.insert(*id))
+        .collect();
+
+    if unique_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut items = Vec::new();
+    for chunk in unique_ids.chunks(500) {
+        let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(SELECT_ITEM);
+        qb.push(
+            " WHERE clipboard_items.deleted_at IS NULL AND clipboard_items.kind IN ('image', 'files') AND clipboard_items.id IN (",
+        );
+        let mut separated = qb.separated(", ");
+        for id in chunk {
+            separated.push_bind((*id).to_owned());
+        }
+        qb.push(")");
+
+        let mut batch = qb
+            .build_query_as::<ClipboardItem>()
+            .fetch_all(pool)
+            .await
+            .context("failed to list selected clipboard media items")?;
+        items.append(&mut batch);
+    }
+
+    items.sort_by(|a, b| {
+        b.is_pinned
+            .cmp(&a.is_pinned)
+            .then_with(|| match sort {
+                ClipboardItemSort::CreatedAt => b.created_at.cmp(&a.created_at),
+                ClipboardItemSort::UpdatedAt => b
+                    .updated_at
+                    .cmp(&a.updated_at)
+                    .then_with(|| b.created_at.cmp(&a.created_at)),
+                ClipboardItemSort::UseCount => b
+                    .use_count
+                    .cmp(&a.use_count)
+                    .then_with(|| b.created_at.cmp(&a.created_at)),
+            })
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    Ok(items)
+}
+
+/// 按 id 集合查询全部条目（不限 `kind`），自动去重并按指定排序规则返回完整字段。
+/// 主要供多选拖出等多条目合并写入或预览构造复用。
+pub async fn list_items_by_ids(
+    pool: &SqlitePool,
+    ids: &[String],
+    sort: ClipboardItemSort,
+) -> Result<Vec<ClipboardItem>> {
+    use std::collections::HashSet;
+
+    let mut seen = HashSet::with_capacity(ids.len());
+    let unique_ids: Vec<&str> = ids
+        .iter()
+        .map(String::as_str)
+        .filter(|id| seen.insert(*id))
+        .collect();
+
+    if unique_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut items = Vec::new();
+    for chunk in unique_ids.chunks(500) {
+        let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(SELECT_ITEM);
+        qb.push(" WHERE clipboard_items.deleted_at IS NULL AND clipboard_items.id IN (");
+        let mut separated = qb.separated(", ");
+        for id in chunk {
+            separated.push_bind((*id).to_owned());
+        }
+        qb.push(")");
+
+        let mut batch = qb
+            .build_query_as::<ClipboardItem>()
+            .fetch_all(pool)
+            .await
+            .context("failed to list clipboard items by ids")?;
+        items.append(&mut batch);
+    }
+
+    items.sort_by(|a, b| {
+        b.is_pinned
+            .cmp(&a.is_pinned)
+            .then_with(|| match sort {
+                ClipboardItemSort::CreatedAt => b.created_at.cmp(&a.created_at),
+                ClipboardItemSort::UpdatedAt => b
+                    .updated_at
+                    .cmp(&a.updated_at)
+                    .then_with(|| b.created_at.cmp(&a.created_at)),
+                ClipboardItemSort::UseCount => b
+                    .use_count
+                    .cmp(&a.use_count)
+                    .then_with(|| b.created_at.cmp(&a.created_at)),
+            })
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    Ok(items)
 }
 
 /// 按 `id` 查找单条记录的「列表视图」副本——与 [`fetch_items`] 走同款 [`LIST_SELECT_ITEM`] 裁剪：
@@ -179,7 +334,7 @@ pub async fn find_item_for_list_by_id(
     id: &str,
 ) -> Result<Option<ClipboardItem>> {
     let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(LIST_SELECT_ITEM);
-    qb.push(" WHERE clipboard_items.id = ")
+    qb.push(" WHERE clipboard_items.deleted_at IS NULL AND clipboard_items.id = ")
         .push_bind(id.to_owned());
 
     let item = qb
@@ -235,6 +390,388 @@ pub async fn update_item_note(pool: &SqlitePool, id: &str, note: Option<&str>) -
     Ok(())
 }
 
+/// 文本条目批量导出 / 合集导出的轻量行数据。
+#[derive(Debug, Clone, FromRow)]
+pub struct ExportTextItemRow {
+    pub sub_kind: Option<super::models::ClipboardSubKind>,
+    pub content: String,
+    pub note: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub source_app_name: Option<String>,
+}
+
+/// 可用于图片查看器翻页过滤的轻量条目。
+#[derive(Debug, Clone, FromRow)]
+pub struct ViewableImageCandidate {
+    pub id: String,
+    pub kind: ClipboardKind,
+    pub content: String,
+}
+
+/// 文件清理检测所需的轻量条目。
+#[derive(Debug, Clone, FromRow)]
+pub struct FileItemCleanupRow {
+    pub id: String,
+    pub content: String,
+    pub is_pinned: bool,
+}
+
+/// 大图压缩与清理候选条目。
+#[derive(Debug, Clone, FromRow)]
+pub struct LargeImageCleanupRow {
+    pub id: String,
+    pub content: String,
+    pub size: i64,
+}
+
+/// 更新文本条目的入参载荷。
+pub struct UpdateItemContentInput<'a> {
+    pub id: &'a str,
+    pub content: &'a str,
+    pub sub_kind: Option<super::models::ClipboardSubKind>,
+    pub search_text: Option<&'a str>,
+    pub summary: Option<&'a str>,
+    pub size: i64,
+    pub is_sensitive: bool,
+}
+
+/// 就地更新文本条目的正文、子类型、搜索索引、摘要与字节长度，并同步更新 `content_hash` 与 `updated_at`。
+/// 若目标内容与另一条同类型记录的 `content_hash` 冲突，返回可读错误而非数据库唯一约束崩溃。
+pub async fn update_item_content(
+    pool: &SqlitePool,
+    input: UpdateItemContentInput<'_>,
+) -> Result<()> {
+    let new_hash = content_hash(ClipboardKind::Text, input.content);
+    let duplicate: Option<(String,)> = sqlx::query_as(
+        "SELECT id FROM clipboard_items WHERE deleted_at IS NULL AND kind = 'text' AND content_hash = ? AND id <> ? LIMIT 1",
+    )
+    .bind(&new_hash)
+    .bind(input.id)
+    .fetch_optional(pool)
+    .await
+    .context("failed to check duplicate clipboard content on update")?;
+    if duplicate.is_some() {
+        return Err(AppError::Clipboard(
+            "clipboard history already contains an item with the same text".to_owned(),
+        ));
+    }
+
+    let result = sqlx::query(
+        "UPDATE clipboard_items \
+         SET content = ?, content_hash = ?, sub_kind = ?, search_text = ?, summary = ?, \
+             size = ?, is_sensitive = ?, updated_at = ? \
+         WHERE deleted_at IS NULL AND id = ?",
+    )
+    .bind(input.content)
+    .bind(new_hash)
+    .bind(input.sub_kind)
+    .bind(input.search_text)
+    .bind(input.summary)
+    .bind(input.size)
+    .bind(input.is_sensitive)
+    .bind(Utc::now())
+    .bind(input.id)
+    .execute(pool)
+    .await
+    .context("failed to update clipboard item content")?;
+
+    if result.rows_affected() == 0 {
+        return Err(AppError::Clipboard(format!(
+            "clipboard item not found: {}",
+            input.id
+        )));
+    }
+    Ok(())
+}
+
+/// 更新后台索引生成的 `search_text`（例如离线图片 OCR 结果），不改写 `updated_at` 以保持列表顺序稳定。
+pub async fn update_item_search_text(
+    pool: &SqlitePool,
+    id: &str,
+    search_text: Option<&str>,
+) -> Result<()> {
+    sqlx::query("UPDATE clipboard_items SET search_text = ? WHERE id = ?")
+        .bind(search_text)
+        .bind(id)
+        .execute(pool)
+        .await
+        .context("failed to update clipboard item search_text")?;
+    Ok(())
+}
+
+/// 当大图被压缩并生成新的落盘 PNG 时，原子替换条目的文件引用、尺寸与字节数。
+/// 若新哈希已在其他条目中存在则返回 `Ok(false)` 交由调用方避免唯一索引冲突。
+pub async fn update_item_compressed_image(
+    pool: &SqlitePool,
+    id: &str,
+    new_file_name: &str,
+    size: i64,
+    width: i64,
+    height: i64,
+) -> Result<bool> {
+    let new_hash = content_hash(ClipboardKind::Image, new_file_name);
+    let duplicate: Option<(String,)> = sqlx::query_as(
+        "SELECT id FROM clipboard_items WHERE deleted_at IS NULL AND kind = 'image' AND content_hash = ? AND id <> ? LIMIT 1",
+    )
+    .bind(&new_hash)
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+    .context("failed to check duplicate image hash on compress")?;
+    if duplicate.is_some() {
+        return Ok(false);
+    }
+
+    let result = sqlx::query(
+        "UPDATE clipboard_items \
+         SET content = ?, content_hash = ?, size = ?, width = ?, height = ? \
+         WHERE deleted_at IS NULL AND id = ?",
+    )
+    .bind(new_file_name)
+    .bind(new_hash)
+    .bind(size)
+    .bind(width)
+    .bind(height)
+    .bind(id)
+    .execute(pool)
+    .await
+    .context("failed to update compressed image metadata")?;
+
+    Ok(result.rows_affected() > 0)
+}
+
+/// 按当前查询条件与排序规则列出所有可翻页的图片 / 文件候选（由调用方按文件扩展名收窄单图文件）。
+pub async fn list_viewable_image_candidates(
+    pool: &SqlitePool,
+    q: &ClipboardItemQuery,
+) -> Result<Vec<ViewableImageCandidate>> {
+    let regex_filter = if q.regex {
+        compile_search_regex(q.keyword.as_deref())?
+    } else {
+        None
+    };
+
+    if let Some(re) = regex_filter {
+        #[derive(FromRow)]
+        struct CandidateWithText {
+            id: String,
+            kind: ClipboardKind,
+            content: String,
+            search_text: Option<String>,
+            note: Option<String>,
+        }
+        let mut rqb: QueryBuilder<Sqlite> = QueryBuilder::new(
+            "SELECT clipboard_items.id, clipboard_items.kind, clipboard_items.content, \
+             clipboard_items.search_text, clipboard_items.note \
+             FROM clipboard_items WHERE (clipboard_items.kind = 'image' OR clipboard_items.kind = 'files')",
+        );
+        push_filter_clauses(&mut rqb, q, &KeywordFilter::None);
+        push_order_clause(&mut rqb, q.sort);
+        rqb.push(", clipboard_items.id DESC LIMIT 2000");
+
+        let rows = rqb
+            .build_query_as::<CandidateWithText>()
+            .fetch_all(pool)
+            .await
+            .context("failed to list viewable image candidates (regex)")?;
+        return Ok(rows
+            .into_iter()
+            .filter(|r| {
+                row_matches_regex(
+                    &re,
+                    r.kind,
+                    r.search_text.as_deref(),
+                    &r.content,
+                    r.note.as_deref(),
+                )
+            })
+            .map(|r| ViewableImageCandidate {
+                id: r.id,
+                kind: r.kind,
+                content: r.content,
+            })
+            .collect());
+    }
+
+    let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
+        "SELECT clipboard_items.id, clipboard_items.kind, clipboard_items.content \
+         FROM clipboard_items WHERE (clipboard_items.kind = 'image' OR clipboard_items.kind = 'files')",
+    );
+    let keyword = KeywordFilter::from_keyword(q.keyword.as_deref());
+    push_filter_clauses(&mut qb, q, &keyword);
+    push_order_clause(&mut qb, q.sort);
+    qb.push(", clipboard_items.id DESC LIMIT 2000");
+
+    let rows = qb
+        .build_query_as::<ViewableImageCandidate>()
+        .fetch_all(pool)
+        .await
+        .context("failed to list viewable image candidates")?;
+    Ok(rows)
+}
+
+/// 列出指定分组（或全部文本条目）下的未删除文本记录，供一键导出 Markdown / TXT 使用。
+pub async fn list_group_text_items(
+    pool: &SqlitePool,
+    group_id: Option<&str>,
+) -> Result<Vec<ExportTextItemRow>> {
+    let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
+        "SELECT clipboard_items.sub_kind, clipboard_items.content, \
+         clipboard_items.note, clipboard_items.created_at, \
+         clipboard_apps.name AS source_app_name \
+         FROM clipboard_items \
+         LEFT JOIN clipboard_apps ON clipboard_apps.id = clipboard_items.source_app_id \
+         WHERE clipboard_items.deleted_at IS NULL AND clipboard_items.kind = 'text' AND clipboard_items.is_sensitive = 0",
+    );
+    if let Some(gid) = group_id {
+        qb.push(" AND clipboard_items.group_id = ").push_bind(gid);
+    }
+    qb.push(
+        " ORDER BY clipboard_items.is_pinned DESC, clipboard_items.updated_at DESC, clipboard_items.id DESC LIMIT 5000",
+    );
+
+    let rows = qb
+        .build_query_as::<ExportTextItemRow>()
+        .fetch_all(pool)
+        .await
+        .context("failed to list group text items")?;
+    Ok(rows)
+}
+
+/// 按 id 集合查询非敏感文本条目（仅活动记录），按用户选择的顺序（若传 `preserve_order = true` 则按入参 id 顺序）返回导出行。
+pub async fn list_text_items_by_ids(
+    pool: &SqlitePool,
+    ids: &[String],
+) -> Result<Vec<ExportTextItemRow>> {
+    use std::collections::{HashMap, HashSet};
+
+    let mut seen = HashSet::with_capacity(ids.len());
+    let unique_ids: Vec<&str> = ids
+        .iter()
+        .map(String::as_str)
+        .filter(|id| seen.insert(*id))
+        .collect();
+    if unique_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    #[derive(FromRow)]
+    struct ExportRowWithId {
+        id: String,
+        sub_kind: Option<super::models::ClipboardSubKind>,
+        content: String,
+        note: Option<String>,
+        created_at: DateTime<Utc>,
+        source_app_name: Option<String>,
+    }
+
+    let mut map: HashMap<String, ExportTextItemRow> = HashMap::new();
+    for chunk in unique_ids.chunks(500) {
+        let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
+            "SELECT clipboard_items.id, clipboard_items.sub_kind, clipboard_items.content, \
+             clipboard_items.note, clipboard_items.created_at, \
+             clipboard_apps.name AS source_app_name \
+             FROM clipboard_items \
+             LEFT JOIN clipboard_apps ON clipboard_apps.id = clipboard_items.source_app_id \
+             WHERE clipboard_items.deleted_at IS NULL \
+               AND clipboard_items.kind = 'text' \
+               AND clipboard_items.is_sensitive = 0 \
+               AND clipboard_items.id IN (",
+        );
+        let mut sep = qb.separated(", ");
+        for id in chunk {
+            sep.push_bind((*id).to_owned());
+        }
+        qb.push(")");
+
+        let batch = qb
+            .build_query_as::<ExportRowWithId>()
+            .fetch_all(pool)
+            .await
+            .context("failed to list selected text items for export")?;
+        for r in batch {
+            map.insert(
+                r.id,
+                ExportTextItemRow {
+                    sub_kind: r.sub_kind,
+                    content: r.content,
+                    note: r.note,
+                    created_at: r.created_at,
+                    source_app_name: r.source_app_name,
+                },
+            );
+        }
+    }
+
+    let mut ordered = Vec::with_capacity(unique_ids.len());
+    for id in unique_ids {
+        if let Some(row) = map.remove(id) {
+            ordered.push(row);
+        }
+    }
+    Ok(ordered)
+}
+
+/// 列出全部活动历史条目，供「应用自动归类规则到现有历史」使用。
+pub async fn list_active_items_for_auto_group(
+    pool: &SqlitePool,
+    only_ungrouped: bool,
+) -> Result<Vec<ClipboardItem>> {
+    let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(SELECT_ITEM);
+    qb.push(" WHERE deleted_at IS NULL");
+    if only_ungrouped {
+        qb.push(" AND group_id IS NULL");
+    }
+    qb.push(" ORDER BY created_at DESC LIMIT 10000");
+
+    qb.build_query_as::<ClipboardItem>()
+        .fetch_all(pool)
+        .await
+        .context("failed to list items for auto-group rules")
+        .map_err(Into::into)
+}
+
+/// 列出全部文件类记录（未删除），用于失效文件路径扫描清理。
+pub async fn list_all_file_items(pool: &SqlitePool) -> Result<Vec<FileItemCleanupRow>> {
+    let rows = sqlx::query_as::<_, FileItemCleanupRow>(
+        "SELECT id, content, is_pinned FROM clipboard_items WHERE deleted_at IS NULL AND kind = 'files'",
+    )
+    .fetch_all(pool)
+    .await
+    .context("failed to list file items for cleanup")?;
+    Ok(rows)
+}
+
+/// 列出体积大于等于 `min_size_bytes` 的未删除图片记录，按字节数降序排列。
+pub async fn list_large_image_items(
+    pool: &SqlitePool,
+    min_size_bytes: i64,
+) -> Result<Vec<LargeImageCleanupRow>> {
+    let rows = sqlx::query_as::<_, LargeImageCleanupRow>(
+        "SELECT id, content, COALESCE(size, 0) AS size \
+         FROM clipboard_items \
+         WHERE deleted_at IS NULL AND kind = 'image' AND COALESCE(size, 0) >= ? \
+         ORDER BY COALESCE(size, 0) DESC",
+    )
+    .bind(min_size_bytes.max(0))
+    .fetch_all(pool)
+    .await
+    .context("failed to list large image items")?;
+    Ok(rows)
+}
+
+/// 返回库里当前全部被引用的图片文件名集合，供孤儿图清理比对。
+pub async fn list_all_image_file_names(
+    pool: &SqlitePool,
+) -> Result<std::collections::HashSet<String>> {
+    let rows: Vec<(String,)> =
+        sqlx::query_as("SELECT content FROM clipboard_items WHERE kind = 'image'")
+            .fetch_all(pool)
+            .await
+            .context("failed to list image file names")?;
+    Ok(rows.into_iter().map(|(name,)| name).collect())
+}
+
 /// 更新条目所属分组；不刷新 `updated_at`，避免污染最近使用排序。
 pub async fn update_item_group(pool: &SqlitePool, id: &str, group_id: Option<&str>) -> Result<()> {
     sqlx::query("UPDATE clipboard_items SET group_id = ? WHERE id = ?")
@@ -244,6 +781,71 @@ pub async fn update_item_group(pool: &SqlitePool, id: &str, group_id: Option<&st
         .await
         .context("failed to update clipboard item group")?;
     Ok(())
+}
+
+/// 批量更新条目所属分组；分片执行且不刷新 `updated_at`，返回受影响行数。
+pub async fn update_items_group(
+    pool: &SqlitePool,
+    ids: &[String],
+    group_id: Option<&str>,
+) -> Result<u64> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+
+    let mut updated = 0u64;
+    for chunk in ids.chunks(500) {
+        let mut qb: QueryBuilder<Sqlite> =
+            QueryBuilder::new("UPDATE clipboard_items SET group_id = ");
+        qb.push_bind(group_id.map(str::to_owned))
+            .push(" WHERE id IN (");
+        let mut separated = qb.separated(", ");
+        for id in chunk {
+            separated.push_bind(id.clone());
+        }
+        qb.push(")");
+
+        let result = qb
+            .build()
+            .execute(pool)
+            .await
+            .context("failed to update clipboard items group")?;
+        updated += result.rows_affected();
+    }
+
+    Ok(updated)
+}
+
+/// 批量设置条目收藏状态；分片执行，返回受影响行数。
+pub async fn set_items_favorite(
+    pool: &SqlitePool,
+    ids: &[String],
+    is_favorite: bool,
+) -> Result<u64> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+
+    let mut updated = 0u64;
+    for chunk in ids.chunks(500) {
+        let mut qb: QueryBuilder<Sqlite> =
+            QueryBuilder::new("UPDATE clipboard_items SET is_favorite = ");
+        qb.push_bind(is_favorite).push(" WHERE id IN (");
+        let mut separated = qb.separated(", ");
+        for id in chunk {
+            separated.push_bind(id.clone());
+        }
+        qb.push(")");
+
+        let result = qb
+            .build()
+            .execute(pool)
+            .await
+            .context("failed to set clipboard items favorite")?;
+        updated += result.rows_affected();
+    }
+
+    Ok(updated)
 }
 
 /// `use_count + 1` 并刷新 `updated_at`（命中去重时复用）。
@@ -259,11 +861,223 @@ pub async fn increment_item_use_count(pool: &SqlitePool, id: &str) -> Result<()>
     Ok(())
 }
 
+/// 软删除单条未删除记录（移入回收站，保留文件供撤销或回收站还原）。返回是否实际变更。
+pub async fn soft_delete_item(pool: &SqlitePool, id: &str) -> Result<bool> {
+    let res = sqlx::query(
+        "UPDATE clipboard_items SET deleted_at = ? WHERE deleted_at IS NULL AND id = ?",
+    )
+    .bind(Utc::now())
+    .bind(id)
+    .execute(pool)
+    .await
+    .context("failed to soft delete clipboard item")?;
+    Ok(res.rows_affected() > 0)
+}
+
+/// 批量软删除未删除记录（移入回收站），返回实际进入回收站的 id 列表。
+pub async fn soft_delete_items(pool: &SqlitePool, ids: &[String]) -> Result<Vec<String>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let now = Utc::now();
+    let mut moved = Vec::new();
+    for chunk in ids.chunks(500) {
+        let mut qb: QueryBuilder<Sqlite> =
+            QueryBuilder::new("UPDATE clipboard_items SET deleted_at = ");
+        qb.push_bind(now)
+            .push(" WHERE deleted_at IS NULL AND id IN (");
+        let mut sep = qb.separated(", ");
+        for id in chunk {
+            sep.push_bind(id);
+        }
+        qb.push(") RETURNING id");
+
+        let rows: Vec<(String,)> = qb
+            .build_query_as()
+            .fetch_all(pool)
+            .await
+            .context("failed to soft delete clipboard items")?;
+        moved.extend(rows.into_iter().map(|(id,)| id));
+    }
+
+    Ok(moved)
+}
+
+/// 从回收站还原指定 id 列表条目，返回实际恢复的 id 列表。
+pub async fn restore_deleted_items(pool: &SqlitePool, ids: &[String]) -> Result<Vec<String>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut restored = Vec::new();
+    for chunk in ids.chunks(500) {
+        let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
+            "UPDATE clipboard_items SET deleted_at = NULL WHERE deleted_at IS NOT NULL AND id IN (",
+        );
+        let mut sep = qb.separated(", ");
+        for id in chunk {
+            sep.push_bind(id);
+        }
+        qb.push(") RETURNING id");
+
+        let rows: Vec<(String,)> = qb
+            .build_query_as()
+            .fetch_all(pool)
+            .await
+            .context("failed to restore deleted clipboard items")?;
+        restored.extend(rows.into_iter().map(|(id,)| id));
+    }
+
+    Ok(restored)
+}
+
+/// 分页查询回收站条目（按 `deleted_at` 倒序）。
+pub async fn list_trashed_items(
+    pool: &SqlitePool,
+    limit: i64,
+    offset: i64,
+) -> Result<(Vec<TrashedClipboardItem>, i64)> {
+    let rows = sqlx::query_as::<_, TrashedClipboardItem>(
+        "SELECT clipboard_items.id, clipboard_items.kind, clipboard_items.sub_kind, \
+         CASE WHEN clipboard_items.kind = 'text' THEN COALESCE(clipboard_items.summary, '') ELSE clipboard_items.content END AS content, \
+         clipboard_items.summary, clipboard_items.size, clipboard_items.width, clipboard_items.height, \
+         clipboard_items.is_sensitive, clipboard_items.note, clipboard_items.deleted_at, \
+         clipboard_apps.name AS source_app_name \
+         FROM clipboard_items \
+         LEFT JOIN clipboard_apps ON clipboard_apps.id = clipboard_items.source_app_id \
+         WHERE clipboard_items.deleted_at IS NOT NULL \
+         ORDER BY clipboard_items.deleted_at DESC, clipboard_items.id DESC \
+         LIMIT ? OFFSET ?",
+    )
+    .bind(limit.max(1))
+    .bind(offset.max(0))
+    .fetch_all(pool)
+    .await
+    .context("failed to list trashed clipboard items")?;
+
+    let total = count_trashed_items(pool).await?;
+    Ok((rows, total))
+}
+
+/// 统计当前回收站中的条目数量。
+pub async fn count_trashed_items(pool: &SqlitePool) -> Result<i64> {
+    let count: (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM clipboard_items WHERE deleted_at IS NOT NULL")
+            .fetch_one(pool)
+            .await
+            .context("failed to count trashed clipboard items")?;
+    Ok(count.0)
+}
+
+/// 彻底删除回收站中指定的条目。
+pub async fn purge_trashed_items(pool: &SqlitePool, ids: &[String]) -> Result<CleanupOutcome> {
+    let mut outcome = CleanupOutcome::default();
+    if ids.is_empty() {
+        return Ok(outcome);
+    }
+
+    for chunk in ids.chunks(500) {
+        let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
+            "DELETE FROM clipboard_items WHERE deleted_at IS NOT NULL AND id IN (",
+        );
+        let mut separated = qb.separated(", ");
+        for id in chunk {
+            separated.push_bind(id);
+        }
+        qb.push(") RETURNING kind, content");
+
+        let rows = qb
+            .build_query_as::<(ClipboardKind, String)>()
+            .fetch_all(pool)
+            .await
+            .context("failed to purge trashed clipboard items")?;
+        absorb_deleted(&mut outcome, rows);
+    }
+
+    Ok(outcome)
+}
+
+/// 一键清空回收站内全部条目。
+pub async fn empty_trash(pool: &SqlitePool) -> Result<CleanupOutcome> {
+    let rows = sqlx::query_as::<_, (ClipboardKind, String)>(
+        "DELETE FROM clipboard_items WHERE deleted_at IS NOT NULL RETURNING kind, content",
+    )
+    .fetch_all(pool)
+    .await
+    .context("failed to empty trash")?;
+    let mut outcome = CleanupOutcome::default();
+    absorb_deleted(&mut outcome, rows);
+    Ok(outcome)
+}
+
+/// 清理回收站中已超过保留截止时间（例如 7 天前删除）的条目。
+pub async fn purge_expired_trash(
+    pool: &SqlitePool,
+    older_than: DateTime<Utc>,
+) -> Result<CleanupOutcome> {
+    let rows = sqlx::query_as::<_, (ClipboardKind, String)>(
+        "DELETE FROM clipboard_items WHERE deleted_at IS NOT NULL AND deleted_at < ? RETURNING kind, content",
+    )
+    .bind(older_than)
+    .fetch_all(pool)
+    .await
+    .context("failed to purge expired trashed clipboard items")?;
+    let mut outcome = CleanupOutcome::default();
+    absorb_deleted(&mut outcome, rows);
+    Ok(outcome)
+}
+
+/// 过滤候选图片文件名：仅保留当前在 `clipboard_items`（含活跃与回收站）中已无任何引用的文件，
+/// 确保硬删除某一行时不会误删回收站或重复副本仍在使用的图片资源。
+pub async fn unreferenced_image_files(
+    pool: &SqlitePool,
+    candidates: &[String],
+) -> Result<Vec<String>> {
+    use std::collections::HashSet;
+
+    let unique: Vec<String> = candidates
+        .iter()
+        .cloned()
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    if unique.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut still_referenced: HashSet<String> = HashSet::new();
+    for chunk in unique.chunks(500) {
+        let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
+            "SELECT content FROM clipboard_items WHERE kind = 'image' AND content IN (",
+        );
+        let mut sep = qb.separated(", ");
+        for name in chunk {
+            sep.push_bind(name);
+        }
+        qb.push(")");
+
+        let rows: Vec<(String,)> = qb
+            .build_query_as()
+            .fetch_all(pool)
+            .await
+            .context("failed to check remaining image references")?;
+        for (name,) in rows {
+            still_referenced.insert(name);
+        }
+    }
+
+    Ok(unique
+        .into_iter()
+        .filter(|name| !still_referenced.contains(name))
+        .collect())
+}
+
 /// 删除单条记录。若删除的是图片记录，返回其落盘文件名（`<hash>.png`），供调用方删图；
 /// 否则返回 `None`。记录不存在时也返回 `None`。
 ///
-/// image 去重指纹源自 PNG 字节、落盘文件名即字节哈希，故库里同图至多一行，
-/// 删行后该文件必为孤儿，调用方可直接删，无需引用计数。
+/// 保留作永久硬删除底层操作（常规删除已迁移到 [`soft_delete_item`]）。
+#[cfg_attr(not(test), allow(dead_code))]
 pub async fn delete_item(pool: &SqlitePool, id: &str) -> Result<Option<String>> {
     let row = sqlx::query_as::<_, (ClipboardKind, String)>(
         "DELETE FROM clipboard_items WHERE id = ? RETURNING kind, content",
@@ -280,27 +1094,32 @@ fn image_file_name(kind: ClipboardKind, content: String) -> Option<String> {
     (kind == ClipboardKind::Image).then_some(content)
 }
 
-/// 批量删除，返回实际删除行数；`ids` 为空时不发查询。
-#[allow(dead_code)]
-pub async fn delete_items(pool: &SqlitePool, ids: &[String]) -> Result<u64> {
+/// 批量永久删除并返回实际删除行数与图片文件名；分片执行避免超过 SQLite 参数上限。
+#[cfg_attr(not(test), allow(dead_code))]
+pub async fn delete_items(pool: &SqlitePool, ids: &[String]) -> Result<CleanupOutcome> {
+    let mut outcome = CleanupOutcome::default();
     if ids.is_empty() {
-        return Ok(0);
+        return Ok(outcome);
     }
 
-    let mut qb: QueryBuilder<Sqlite> =
-        QueryBuilder::new("DELETE FROM clipboard_items WHERE id IN (");
-    let mut separated = qb.separated(", ");
-    for id in ids {
-        separated.push_bind(id);
-    }
-    qb.push(")");
+    for chunk in ids.chunks(500) {
+        let mut qb: QueryBuilder<Sqlite> =
+            QueryBuilder::new("DELETE FROM clipboard_items WHERE id IN (");
+        let mut separated = qb.separated(", ");
+        for id in chunk {
+            separated.push_bind(id);
+        }
+        qb.push(") RETURNING kind, content");
 
-    let result = qb
-        .build()
-        .execute(pool)
-        .await
-        .context("failed to delete clipboard items")?;
-    Ok(result.rows_affected())
+        let rows = qb
+            .build_query_as::<(ClipboardKind, String)>()
+            .fetch_all(pool)
+            .await
+            .context("failed to delete clipboard items")?;
+        absorb_deleted(&mut outcome, rows);
+    }
+
+    Ok(outcome)
 }
 
 /// 历史清理的结果：删除行数 + 其中图片记录的落盘文件名（供调用方删图）。
@@ -310,7 +1129,7 @@ pub struct CleanupOutcome {
     pub image_files: Vec<String>,
 }
 
-/// 历史清理：按「时间下限」和「最大条数」删除条目；置顶 / 收藏项一律保留。
+/// 历史清理：按「时间下限」和「最大条数」删除未入回收站的活动条目；置顶 / 收藏项一律保留。
 /// 返回删除行数与被删图片的文件名。`older_than = None` 跳过时长清理；`max_count = None` 或 `Some(0)` 跳过条数清理。
 pub async fn cleanup_history(
     pool: &SqlitePool,
@@ -322,7 +1141,7 @@ pub async fn cleanup_history(
     if let Some(cutoff) = older_than {
         let rows = sqlx::query_as::<_, (ClipboardKind, String)>(
             "DELETE FROM clipboard_items \
-             WHERE is_pinned = 0 AND is_favorite = 0 AND created_at < ? \
+             WHERE deleted_at IS NULL AND is_pinned = 0 AND is_favorite = 0 AND created_at < ? \
              RETURNING kind, content",
         )
         .bind(cutoff)
@@ -333,12 +1152,12 @@ pub async fn cleanup_history(
     }
 
     if let Some(max) = max_count.filter(|n| *n > 0) {
-        // 仅在非置顶 / 非收藏集合内按 created_at DESC 保留前 max 条，多余的删除。
+        // 仅在未删除的非置顶 / 非收藏集合内按 created_at DESC 保留前 max 条，多余的删除。
         // SQLite 中 `LIMIT -1 OFFSET n` 表示「跳过前 n 条，剩下全要」。
         let rows = sqlx::query_as::<_, (ClipboardKind, String)>(
             "DELETE FROM clipboard_items WHERE id IN ( \
                  SELECT id FROM clipboard_items \
-                 WHERE is_pinned = 0 AND is_favorite = 0 \
+                 WHERE deleted_at IS NULL AND is_pinned = 0 AND is_favorite = 0 \
                  ORDER BY created_at DESC \
                  LIMIT -1 OFFSET ? \
              ) \
@@ -363,22 +1182,20 @@ fn absorb_deleted(outcome: &mut CleanupOutcome, rows: Vec<(ClipboardKind, String
     );
 }
 
-/// 清空记录，返回删除行数与被删图片文件名；未显式删除的收藏 / 置顶项会保留。
+/// 清空活动记录（移出回收站之外的当前历史），返回删除行数与被删图片文件名；未显式删除的收藏 / 置顶项会保留。
 pub async fn clear_items(
     pool: &SqlitePool,
     delete_favorites: bool,
     delete_pinned: bool,
 ) -> Result<CleanupOutcome> {
-    let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new("DELETE FROM clipboard_items");
+    let mut qb: QueryBuilder<Sqlite> =
+        QueryBuilder::new("DELETE FROM clipboard_items WHERE deleted_at IS NULL");
 
-    let mut has_condition = false;
     if !delete_favorites {
-        qb.push(" WHERE is_favorite = 0");
-        has_condition = true;
+        qb.push(" AND is_favorite = 0");
     }
     if !delete_pinned {
-        qb.push(if has_condition { " AND " } else { " WHERE " });
-        qb.push("is_pinned = 0");
+        qb.push(" AND is_pinned = 0");
     }
     qb.push(" RETURNING kind, content");
 
@@ -454,6 +1271,130 @@ fn escape_like(keyword: &str) -> String {
     out
 }
 
+fn compile_search_regex(keyword: Option<&str>) -> Result<Option<regex::Regex>> {
+    let Some(pattern) = keyword.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let compiled = regex::RegexBuilder::new(pattern)
+        .case_insensitive(true)
+        .size_limit(1 << 20)
+        .build()
+        .map_err(|err| AppError::Clipboard(format!("invalid regex pattern: {err}")))?;
+    Ok(Some(compiled))
+}
+
+fn row_matches_regex(
+    re: &regex::Regex,
+    kind: ClipboardKind,
+    search_text: Option<&str>,
+    content: &str,
+    note: Option<&str>,
+) -> bool {
+    if search_text.is_some_and(|t| re.is_match(t)) {
+        return true;
+    }
+    if note.is_some_and(|n| re.is_match(n)) {
+        return true;
+    }
+    if kind != ClipboardKind::Image && search_text.is_none() && re.is_match(content) {
+        return true;
+    }
+    false
+}
+
+/// 正则搜索查询：先按除关键词外的过滤条件与排序拉取轻量候选，再在 Rust 侧执行大小写不敏感正则匹配并分页。
+async fn query_items_page_regex(
+    pool: &SqlitePool,
+    q: &ClipboardItemQuery,
+    pattern: &str,
+) -> Result<(Vec<ClipboardItem>, i64)> {
+    let Some(re) = compile_search_regex(Some(pattern))? else {
+        return Ok((Vec::new(), 0));
+    };
+
+    #[derive(FromRow)]
+    struct RegexCandidateRow {
+        id: String,
+        kind: ClipboardKind,
+        content: String,
+        search_text: Option<String>,
+        note: Option<String>,
+    }
+
+    let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
+        "SELECT clipboard_items.id, clipboard_items.kind, \
+         CASE WHEN clipboard_items.kind = 'image' THEN '' ELSE clipboard_items.content END AS content, \
+         clipboard_items.search_text, clipboard_items.note \
+         FROM clipboard_items WHERE 1 = 1",
+    );
+    push_filter_clauses(&mut qb, q, &KeywordFilter::None);
+    push_order_clause(&mut qb, q.sort);
+
+    let candidates = qb
+        .build_query_as::<RegexCandidateRow>()
+        .fetch_all(pool)
+        .await
+        .context("failed to query regex search candidates")?;
+
+    let matched_ids: Vec<String> = candidates
+        .into_iter()
+        .filter(|row| {
+            row_matches_regex(
+                &re,
+                row.kind,
+                row.search_text.as_deref(),
+                &row.content,
+                row.note.as_deref(),
+            )
+        })
+        .map(|row| row.id)
+        .collect();
+
+    let total = matched_ids.len() as i64;
+    let start = usize::try_from(q.offset.max(0)).unwrap_or(usize::MAX);
+    if start >= matched_ids.len() || q.limit <= 0 {
+        return Ok((Vec::new(), total));
+    }
+    let end = start
+        .saturating_add(usize::try_from(q.limit).unwrap_or(0))
+        .min(matched_ids.len());
+    let page_ids = &matched_ids[start..end];
+
+    let items = fetch_list_items_preserving_order(pool, page_ids).await?;
+    Ok((items, total))
+}
+
+async fn fetch_list_items_preserving_order(
+    pool: &SqlitePool,
+    ids: &[String],
+) -> Result<Vec<ClipboardItem>> {
+    use std::collections::HashMap;
+
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut map: HashMap<String, ClipboardItem> = HashMap::with_capacity(ids.len());
+    for chunk in ids.chunks(500) {
+        let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(LIST_SELECT_ITEM);
+        qb.push(" WHERE clipboard_items.deleted_at IS NULL AND clipboard_items.id IN (");
+        let mut sep = qb.separated(", ");
+        for id in chunk {
+            sep.push_bind(id.clone());
+        }
+        qb.push(")");
+        let batch = qb
+            .build_query_as::<ClipboardItem>()
+            .fetch_all(pool)
+            .await
+            .context("failed to fetch paged list items by ids")?;
+        for item in batch {
+            map.insert(item.id.clone(), item);
+        }
+    }
+
+    Ok(ids.iter().filter_map(|id| map.remove(id)).collect())
+}
+
 /// 拼装查询：过滤（含可选关键词匹配） + 排序（置顶恒前置） + 分页。
 /// 所有 bind 均传入拥有所有权/Copy 的值，避免 `QueryBuilder` 借用 `q` 引发的生命周期问题。
 async fn fetch_items(
@@ -464,19 +1405,7 @@ async fn fetch_items(
     let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(LIST_SELECT_ITEM);
     qb.push(" WHERE 1 = 1");
     push_filter_clauses(&mut qb, q, &keyword);
-
-    qb.push(" ORDER BY clipboard_items.is_pinned DESC, ");
-    match q.sort {
-        ClipboardItemSort::CreatedAt => {
-            qb.push("clipboard_items.created_at DESC");
-        }
-        ClipboardItemSort::UpdatedAt => {
-            qb.push("clipboard_items.updated_at DESC, clipboard_items.created_at DESC");
-        }
-        ClipboardItemSort::UseCount => {
-            qb.push("clipboard_items.use_count DESC, clipboard_items.created_at DESC");
-        }
-    }
+    push_order_clause(&mut qb, q.sort);
 
     qb.push(" LIMIT ").push_bind(q.limit);
     qb.push(" OFFSET ").push_bind(q.offset);
@@ -487,6 +1416,110 @@ async fn fetch_items(
         .await
         .context("failed to query clipboard items")?;
     Ok(items)
+}
+
+/// 轻量查询当前过滤条件与排序下的条目元信息（`id`、`kind`、`is_favorite`、`is_pinned`、`is_sensitive`、`is_image`），
+/// 供前端全选与跨页 Shift 范围选择使用；`q.limit > 0` 时按指定区间分页，否则返回全量。
+pub async fn list_item_selection_entries(
+    pool: &SqlitePool,
+    q: &ClipboardItemQuery,
+) -> Result<Vec<ClipboardItemSelectionEntry>> {
+    #[derive(FromRow)]
+    struct RawSelectionEntry {
+        id: String,
+        kind: ClipboardKind,
+        content: String,
+        search_text: Option<String>,
+        note: Option<String>,
+        is_favorite: bool,
+        is_pinned: bool,
+        is_sensitive: bool,
+    }
+
+    let regex_filter = if q.regex {
+        compile_search_regex(q.keyword.as_deref())?
+    } else {
+        None
+    };
+
+    let keyword = if regex_filter.is_some() {
+        KeywordFilter::None
+    } else {
+        KeywordFilter::from_keyword(q.keyword.as_deref())
+    };
+    let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
+        "SELECT clipboard_items.id, clipboard_items.kind, \
+         CASE WHEN clipboard_items.kind = 'files' OR (clipboard_items.kind = 'text' AND clipboard_items.search_text IS NULL) THEN clipboard_items.content ELSE '' END AS content, \
+         clipboard_items.search_text, clipboard_items.note, \
+         clipboard_items.is_favorite, clipboard_items.is_pinned, clipboard_items.is_sensitive \
+         FROM clipboard_items WHERE 1 = 1",
+    );
+    push_filter_clauses(&mut qb, q, &keyword);
+    push_order_clause(&mut qb, q.sort);
+
+    if regex_filter.is_none() && q.limit > 0 {
+        qb.push(" LIMIT ").push_bind(q.limit);
+        qb.push(" OFFSET ").push_bind(q.offset.max(0));
+    }
+
+    let raw = qb
+        .build_query_as::<RawSelectionEntry>()
+        .fetch_all(pool)
+        .await
+        .context("failed to list clipboard item selection entries")?;
+
+    let mut entries: Vec<ClipboardItemSelectionEntry> = raw
+        .into_iter()
+        .filter(|row| {
+            regex_filter.as_ref().is_none_or(|re| {
+                row_matches_regex(
+                    re,
+                    row.kind,
+                    row.search_text.as_deref(),
+                    &row.content,
+                    row.note.as_deref(),
+                )
+            })
+        })
+        .map(|row| ClipboardItemSelectionEntry {
+            id: row.id,
+            is_image: row.kind == ClipboardKind::Image
+                || (row.kind == ClipboardKind::Files
+                    && crate::clipboard::single_image_file_path(&row.content).is_some()),
+            kind: row.kind,
+            is_favorite: row.is_favorite,
+            is_pinned: row.is_pinned,
+            is_sensitive: row.is_sensitive,
+        })
+        .collect();
+
+    if regex_filter.is_some() && q.limit > 0 {
+        let start = usize::try_from(q.offset.max(0)).unwrap_or(usize::MAX);
+        if start >= entries.len() {
+            return Ok(Vec::new());
+        }
+        let end = start
+            .saturating_add(usize::try_from(q.limit).unwrap_or(0))
+            .min(entries.len());
+        entries = entries.drain(start..end).collect();
+    }
+
+    Ok(entries)
+}
+
+fn push_order_clause(qb: &mut QueryBuilder<Sqlite>, sort: ClipboardItemSort) {
+    qb.push(" ORDER BY clipboard_items.is_pinned DESC, ");
+    match sort {
+        ClipboardItemSort::CreatedAt => {
+            qb.push("clipboard_items.created_at DESC");
+        }
+        ClipboardItemSort::UpdatedAt => {
+            qb.push("clipboard_items.updated_at DESC, clipboard_items.created_at DESC");
+        }
+        ClipboardItemSort::UseCount => {
+            qb.push("clipboard_items.use_count DESC, clipboard_items.created_at DESC");
+        }
+    }
 }
 
 /// 统计满足同样过滤条件的总条数（不参与排序 / 分页），与 [`fetch_items`] 共用 [`push_filter_clauses`]。
@@ -513,6 +1546,7 @@ fn push_filter_clauses(
     q: &ClipboardItemQuery,
     keyword: &KeywordFilter,
 ) {
+    qb.push(" AND clipboard_items.deleted_at IS NULL");
     match keyword {
         KeywordFilter::None => {}
         KeywordFilter::Fts(expr) => {
@@ -548,6 +1582,12 @@ fn push_filter_clauses(
     if let Some(group_id) = &q.group_id {
         qb.push(" AND clipboard_items.group_id = ")
             .push_bind(group_id.clone());
+    } else if q.ungrouped_only == Some(true) {
+        qb.push(" AND clipboard_items.group_id IS NULL");
+    }
+    if let Some(source_app_id) = &q.source_app_id {
+        qb.push(" AND clipboard_items.source_app_id = ")
+            .push_bind(source_app_id.clone());
     }
     if let Some(favorite) = effective_favorite {
         qb.push(" AND clipboard_items.is_favorite = ")
@@ -556,6 +1596,34 @@ fn push_filter_clauses(
     if let Some(pinned) = q.pinned {
         qb.push(" AND clipboard_items.is_pinned = ")
             .push_bind(pinned);
+    }
+    if let Some(date_range) = q.date_range {
+        let cutoff = match date_range {
+            super::models::ClipboardDateRange::Today => {
+                let local_now = chrono::Local::now();
+                let midnight = local_now
+                    .date_naive()
+                    .and_hms_opt(0, 0, 0)
+                    .unwrap_or_else(|| local_now.naive_local());
+                chrono::TimeZone::from_local_datetime(&chrono::Local, &midnight)
+                    .single()
+                    .map(|dt| dt.with_timezone(&Utc))
+                    .unwrap_or_else(|| Utc::now() - chrono::Duration::hours(24))
+            }
+            super::models::ClipboardDateRange::Last7Days => Utc::now() - chrono::Duration::days(7),
+            super::models::ClipboardDateRange::Last30Days => {
+                Utc::now() - chrono::Duration::days(30)
+            }
+        };
+        qb.push(" AND clipboard_items.updated_at >= ")
+            .push_bind(cutoff);
+    }
+    if let Some(has_note) = q.has_note {
+        if has_note {
+            qb.push(" AND clipboard_items.note IS NOT NULL AND TRIM(clipboard_items.note) <> ''");
+        } else {
+            qb.push(" AND (clipboard_items.note IS NULL OR TRIM(clipboard_items.note) = '')");
+        }
     }
 }
 
@@ -774,6 +1842,7 @@ mod tests {
             icon: "i-lets-icons:folder".to_owned(),
             is_hidden: false,
             sort_order: 0,
+            item_count: 0,
             created_at: DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
             updated_at: DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
         };
@@ -800,6 +1869,7 @@ mod tests {
             icon: "i-lets-icons:folder".to_owned(),
             is_hidden: false,
             sort_order: 0,
+            item_count: 0,
             created_at: DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
             updated_at: DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
         };
@@ -1068,19 +2138,25 @@ mod tests {
     #[tokio::test]
     async fn delete_items_returns_count_and_ignores_empty() {
         let pool = memory_pool().await;
-        for id in ["a", "b", "c"] {
+        for id in ["a", "c"] {
             insert_item(&pool, &sample_item(id)).await.unwrap();
         }
+        let mut img = sample_item("b");
+        img.kind = ClipboardKind::Image;
+        img.content = "batchimg.png".to_owned();
+        img.content_hash = content_hash(ClipboardKind::Image, "batchimg.png");
+        insert_item(&pool, &img).await.unwrap();
 
-        assert_eq!(delete_items(&pool, &[]).await.unwrap(), 0);
+        assert_eq!(delete_items(&pool, &[]).await.unwrap().removed, 0);
 
-        let removed = delete_items(
+        let outcome = delete_items(
             &pool,
             &["a".to_owned(), "b".to_owned(), "missing".to_owned()],
         )
         .await
         .unwrap();
-        assert_eq!(removed, 2);
+        assert_eq!(outcome.removed, 2);
+        assert_eq!(outcome.image_files, vec!["batchimg.png".to_owned()]);
         assert_eq!(
             ids(&query_items(&pool, &ClipboardItemQuery::default())
                 .await
@@ -1307,5 +2383,598 @@ mod tests {
         assert_eq!(escape_like("100%"), "100\\%");
         assert_eq!(escape_like("a_b"), "a\\_b");
         assert_eq!(escape_like("c:\\path"), "c:\\\\path");
+    }
+
+    #[tokio::test]
+    async fn list_group_media_items_returns_only_images_and_files_in_group() {
+        let pool = memory_pool().await;
+        let ts = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        for id in ["g1", "g2"] {
+            let group = ClipboardGroup {
+                id: id.to_owned(),
+                name: format!("Group {id}"),
+                icon: "i-lets-icons:folder".to_owned(),
+                is_hidden: false,
+                sort_order: 0,
+                item_count: 0,
+                created_at: ts,
+                updated_at: ts,
+            };
+            insert_group(&pool, &group).await.unwrap();
+        }
+
+        let mut img = sample_item("img");
+        img.kind = ClipboardKind::Image;
+        img.group_id = Some("g1".to_owned());
+        img.content = "abcd.png".to_owned();
+        img.content_hash = content_hash(ClipboardKind::Image, "abcd.png");
+        img.updated_at = DateTime::from_timestamp(1_700_000_010, 0).unwrap();
+
+        let mut files = sample_item("files");
+        files.kind = ClipboardKind::Files;
+        files.group_id = Some("g1".to_owned());
+        files.content = "/tmp/a.txt".to_owned();
+        files.content_hash = content_hash(ClipboardKind::Files, "/tmp/a.txt");
+        files.is_pinned = true;
+        files.updated_at = DateTime::from_timestamp(1_700_000_005, 0).unwrap();
+
+        let mut text = sample_item("text");
+        text.group_id = Some("g1".to_owned());
+
+        let mut other_group_img = sample_item("other");
+        other_group_img.kind = ClipboardKind::Image;
+        other_group_img.group_id = Some("g2".to_owned());
+        other_group_img.content = "efgh.png".to_owned();
+        other_group_img.content_hash = content_hash(ClipboardKind::Image, "efgh.png");
+
+        let mut ungrouped_files = sample_item("ungrouped");
+        ungrouped_files.kind = ClipboardKind::Files;
+        ungrouped_files.content = "/tmp/b.txt".to_owned();
+        ungrouped_files.content_hash = content_hash(ClipboardKind::Files, "/tmp/b.txt");
+
+        for item in [&img, &files, &text, &other_group_img, &ungrouped_files] {
+            insert_item(&pool, item).await.unwrap();
+        }
+
+        let listed = list_group_media_items(&pool, "g1", ClipboardItemSort::UpdatedAt)
+            .await
+            .unwrap();
+        assert_eq!(ids(&listed), ["files", "img"]);
+        assert_eq!(listed[0].content, "/tmp/a.txt");
+        assert_eq!(listed[1].content, "abcd.png");
+    }
+
+    #[tokio::test]
+    async fn query_filters_by_source_app() {
+        use crate::db::apps::upsert_app;
+        use crate::db::models::ClipboardApp;
+
+        let pool = memory_pool().await;
+        let ts = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let app = ClipboardApp {
+            id: "com.example.qq".to_owned(),
+            name: "QQ".to_owned(),
+            icon_file: None,
+            platform: Platform::Windows,
+            created_at: ts,
+            updated_at: ts,
+        };
+        upsert_app(&pool, &app).await.unwrap();
+
+        let mut from_qq = sample_item("qq_item");
+        from_qq.source_app_id = Some(app.id.clone());
+        insert_item(&pool, &from_qq).await.unwrap();
+        insert_item(&pool, &sample_item("other_item"))
+            .await
+            .unwrap();
+
+        let found = query_items(
+            &pool,
+            &ClipboardItemQuery {
+                source_app_id: Some(app.id),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(ids(&found), ["qq_item"]);
+    }
+
+    #[tokio::test]
+    async fn update_items_group_moves_batch_without_touching_updated_at() {
+        let pool = memory_pool().await;
+        let ts = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let group = ClipboardGroup {
+            id: "g1".to_owned(),
+            name: "G1".to_owned(),
+            icon: "i-lets-icons:folder".to_owned(),
+            is_hidden: false,
+            sort_order: 0,
+            item_count: 0,
+            created_at: ts,
+            updated_at: ts,
+        };
+        insert_group(&pool, &group).await.unwrap();
+
+        let mut a = sample_item("a");
+        a.updated_at = DateTime::from_timestamp(1_700_000_111, 0).unwrap();
+        let mut b = sample_item("b");
+        b.updated_at = DateTime::from_timestamp(1_700_000_222, 0).unwrap();
+        let c = sample_item("c");
+
+        for item in [&a, &b, &c] {
+            insert_item(&pool, item).await.unwrap();
+        }
+
+        let affected = update_items_group(&pool, &["a".to_owned(), "b".to_owned()], Some("g1"))
+            .await
+            .unwrap();
+        assert_eq!(affected, 2);
+
+        let moved_a = find_item_by_id(&pool, "a").await.unwrap().unwrap();
+        let moved_b = find_item_by_id(&pool, "b").await.unwrap().unwrap();
+        let untouched_c = find_item_by_id(&pool, "c").await.unwrap().unwrap();
+
+        assert_eq!(moved_a.group_id.as_deref(), Some("g1"));
+        assert_eq!(moved_a.updated_at, a.updated_at);
+        assert_eq!(moved_b.group_id.as_deref(), Some("g1"));
+        assert_eq!(moved_b.updated_at, b.updated_at);
+        assert_eq!(untouched_c.group_id, None);
+    }
+
+    #[tokio::test]
+    async fn set_items_favorite_updates_batch_state() {
+        let pool = memory_pool().await;
+        for id in ["a", "b", "c"] {
+            insert_item(&pool, &sample_item(id)).await.unwrap();
+        }
+
+        let fav_count = set_items_favorite(&pool, &["a".to_owned(), "b".to_owned()], true)
+            .await
+            .unwrap();
+        assert_eq!(fav_count, 2);
+        assert!(
+            find_item_by_id(&pool, "a")
+                .await
+                .unwrap()
+                .unwrap()
+                .is_favorite
+        );
+        assert!(
+            find_item_by_id(&pool, "b")
+                .await
+                .unwrap()
+                .unwrap()
+                .is_favorite
+        );
+        assert!(
+            !find_item_by_id(&pool, "c")
+                .await
+                .unwrap()
+                .unwrap()
+                .is_favorite
+        );
+
+        let unfav_count = set_items_favorite(&pool, &["a".to_owned()], false)
+            .await
+            .unwrap();
+        assert_eq!(unfav_count, 1);
+        assert!(
+            !find_item_by_id(&pool, "a")
+                .await
+                .unwrap()
+                .unwrap()
+                .is_favorite
+        );
+        assert!(
+            find_item_by_id(&pool, "b")
+                .await
+                .unwrap()
+                .unwrap()
+                .is_favorite
+        );
+    }
+
+    #[tokio::test]
+    async fn list_media_items_by_ids_filters_media_dedups_and_sorts() {
+        let pool = memory_pool().await;
+
+        let text = sample_item("text");
+
+        let mut img_old = sample_item("img_old");
+        img_old.kind = ClipboardKind::Image;
+        img_old.content = "old.png".to_owned();
+        img_old.content_hash = content_hash(ClipboardKind::Image, "old.png");
+        img_old.updated_at = DateTime::from_timestamp(1_700_000_005, 0).unwrap();
+
+        let mut img_pinned = sample_item("img_pinned");
+        img_pinned.kind = ClipboardKind::Image;
+        img_pinned.content = "pinned.png".to_owned();
+        img_pinned.content_hash = content_hash(ClipboardKind::Image, "pinned.png");
+        img_pinned.is_pinned = true;
+        img_pinned.updated_at = DateTime::from_timestamp(1_700_000_001, 0).unwrap();
+
+        let mut files_new = sample_item("files_new");
+        files_new.kind = ClipboardKind::Files;
+        files_new.content = "/tmp/new.txt".to_owned();
+        files_new.content_hash = content_hash(ClipboardKind::Files, "/tmp/new.txt");
+        files_new.updated_at = DateTime::from_timestamp(1_700_000_020, 0).unwrap();
+
+        for item in [&text, &img_old, &img_pinned, &files_new] {
+            insert_item(&pool, item).await.unwrap();
+        }
+
+        let listed = list_media_items_by_ids(
+            &pool,
+            &[
+                "text".to_owned(),
+                "img_old".to_owned(),
+                "img_old".to_owned(),
+                "img_pinned".to_owned(),
+                "files_new".to_owned(),
+            ],
+            ClipboardItemSort::UpdatedAt,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(ids(&listed), ["img_pinned", "files_new", "img_old"]);
+    }
+
+    #[tokio::test]
+    async fn list_item_selection_entries_respects_filters_and_order() {
+        let pool = memory_pool().await;
+        let mut pinned = sample_item("pinned");
+        pinned.is_pinned = true;
+        pinned.updated_at = DateTime::from_timestamp(1_700_000_001, 0).unwrap();
+
+        let mut fav = sample_item("fav");
+        fav.is_favorite = true;
+        fav.updated_at = DateTime::from_timestamp(1_700_000_010, 0).unwrap();
+
+        let mut img = sample_item("img");
+        img.kind = ClipboardKind::Image;
+        img.content = "abcd.png".to_owned();
+        img.content_hash = content_hash(ClipboardKind::Image, "abcd.png");
+        img.updated_at = DateTime::from_timestamp(1_700_000_020, 0).unwrap();
+
+        for item in [&pinned, &fav, &img] {
+            insert_item(&pool, item).await.unwrap();
+        }
+
+        let all = list_item_selection_entries(
+            &pool,
+            &ClipboardItemQuery {
+                limit: 0,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let all_ids: Vec<&str> = all.iter().map(|entry| entry.id.as_str()).collect();
+        assert_eq!(all_ids, ["pinned", "img", "fav"]);
+        assert!(all[0].is_pinned);
+        assert!(all[2].is_favorite);
+
+        let paged = list_item_selection_entries(
+            &pool,
+            &ClipboardItemQuery {
+                kind: Some(ClipboardKind::Text),
+                limit: 1,
+                offset: 1,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(paged.len(), 1);
+        assert_eq!(paged[0].id, "fav");
+    }
+
+    #[tokio::test]
+    async fn query_filters_ungrouped_only() {
+        let pool = memory_pool().await;
+        let ts = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let group = ClipboardGroup {
+            id: "g1".to_owned(),
+            name: "G1".to_owned(),
+            icon: "i-lets-icons:folder".to_owned(),
+            is_hidden: false,
+            sort_order: 0,
+            item_count: 0,
+            created_at: ts,
+            updated_at: ts,
+        };
+        insert_group(&pool, &group).await.unwrap();
+
+        let mut grouped = sample_item("grouped");
+        grouped.group_id = Some("g1".to_owned());
+        insert_item(&pool, &grouped).await.unwrap();
+        insert_item(&pool, &sample_item("ungrouped")).await.unwrap();
+
+        let q = ClipboardItemQuery {
+            ungrouped_only: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(ids(&query_items(&pool, &q).await.unwrap()), ["ungrouped"]);
+    }
+
+    #[tokio::test]
+    async fn list_items_by_ids_returns_all_kinds_and_dedups() {
+        let pool = memory_pool().await;
+        let text = sample_item("text");
+        let mut img = sample_item("img");
+        img.kind = ClipboardKind::Image;
+        img.content = "x.png".to_owned();
+        img.content_hash = content_hash(ClipboardKind::Image, "x.png");
+        img.is_pinned = true;
+
+        insert_item(&pool, &text).await.unwrap();
+        insert_item(&pool, &img).await.unwrap();
+
+        let listed = list_items_by_ids(
+            &pool,
+            &["text".to_owned(), "img".to_owned(), "text".to_owned()],
+            ClipboardItemSort::UpdatedAt,
+        )
+        .await
+        .unwrap();
+        assert_eq!(ids(&listed), ["img", "text"]);
+    }
+
+    #[tokio::test]
+    async fn filter_by_date_range_and_has_note() {
+        let pool = memory_pool().await;
+        let now = Utc::now();
+
+        let mut today_noted = sample_item("today-noted");
+        today_noted.updated_at = now - chrono::Duration::minutes(5);
+        today_noted.created_at = today_noted.updated_at;
+        today_noted.note = Some("important".to_owned());
+
+        let mut week_old = sample_item("week-old");
+        week_old.updated_at = now - chrono::Duration::days(3);
+        week_old.created_at = week_old.updated_at;
+        week_old.note = Some("   ".to_owned());
+
+        let mut month_old = sample_item("month-old");
+        month_old.updated_at = now - chrono::Duration::days(20);
+        month_old.created_at = month_old.updated_at;
+
+        insert_item(&pool, &today_noted).await.unwrap();
+        insert_item(&pool, &week_old).await.unwrap();
+        insert_item(&pool, &month_old).await.unwrap();
+
+        let today_only = query_items(
+            &pool,
+            &ClipboardItemQuery {
+                date_range: Some(crate::db::models::ClipboardDateRange::Today),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(ids(&today_only), ["today-noted"]);
+
+        let last_7 = query_items(
+            &pool,
+            &ClipboardItemQuery {
+                date_range: Some(crate::db::models::ClipboardDateRange::Last7Days),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(ids(&last_7), ["today-noted", "week-old"]);
+
+        let noted_only = query_items(
+            &pool,
+            &ClipboardItemQuery {
+                has_note: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(ids(&noted_only), ["today-noted"]);
+    }
+
+    #[tokio::test]
+    async fn update_item_content_and_search_text_updates_fts5() {
+        let pool = memory_pool().await;
+        let mut txt = sample_item("txt");
+        txt.content = "hello world".to_owned();
+        txt.search_text = Some("hello world".to_owned());
+        insert_item(&pool, &txt).await.unwrap();
+
+        let mut img = sample_item("img");
+        img.kind = ClipboardKind::Image;
+        img.content = "abcd1234.png".to_owned();
+        img.content_hash = content_hash(ClipboardKind::Image, "abcd1234.png");
+        insert_item(&pool, &img).await.unwrap();
+
+        update_item_content(
+            &pool,
+            UpdateItemContentInput {
+                id: "txt",
+                content: "HELLO RUST",
+                sub_kind: None,
+                search_text: Some("HELLO RUST"),
+                summary: Some("HELLO RUST"),
+                size: 10,
+                is_sensitive: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        update_item_search_text(&pool, "img", Some("InvoiceReceipt2026"))
+            .await
+            .unwrap();
+
+        let ocr_hits = query_items(
+            &pool,
+            &ClipboardItemQuery {
+                keyword: Some("InvoiceReceipt2026".to_owned()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(ids(&ocr_hits), ["img"]);
+
+        let edited = find_item_by_id(&pool, "txt").await.unwrap().unwrap();
+        assert_eq!(edited.content, "HELLO RUST");
+        assert_eq!(edited.size, Some(10));
+    }
+
+    #[tokio::test]
+    async fn list_viewable_image_candidates_respects_filter_and_order() {
+        let pool = memory_pool().await;
+        let mut img1 = sample_item("img1");
+        img1.kind = ClipboardKind::Image;
+        img1.content = "1111aaaa.png".to_owned();
+        img1.content_hash = content_hash(ClipboardKind::Image, "1111aaaa.png");
+        img1.updated_at = DateTime::from_timestamp(100, 0).unwrap();
+
+        let mut file_item = sample_item("file1");
+        file_item.kind = ClipboardKind::Files;
+        file_item.content = r#"["C:\\tmp\\shot.jpg"]"#.to_owned();
+        file_item.content_hash = content_hash(ClipboardKind::Files, &file_item.content);
+        file_item.updated_at = DateTime::from_timestamp(200, 0).unwrap();
+
+        let txt = sample_item("txt1");
+        insert_item(&pool, &img1).await.unwrap();
+        insert_item(&pool, &file_item).await.unwrap();
+        insert_item(&pool, &txt).await.unwrap();
+
+        let list = list_viewable_image_candidates(&pool, &ClipboardItemQuery::default())
+            .await
+            .unwrap();
+        let candidate_ids: Vec<&str> = list.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(candidate_ids, ["file1", "img1"]);
+    }
+
+    #[tokio::test]
+    async fn soft_delete_restore_and_purge_lifecycle() {
+        let pool = memory_pool().await;
+        let mut img_a = sample_item("a");
+        img_a.kind = ClipboardKind::Image;
+        img_a.content = "shared.png".to_owned();
+        img_a.content_hash = content_hash(ClipboardKind::Image, "shared.png");
+
+        let mut img_b = sample_item("b");
+        img_b.kind = ClipboardKind::Image;
+        img_b.content = "shared.png".to_owned();
+        img_b.content_hash = content_hash(ClipboardKind::Image, "shared.png");
+
+        let txt = sample_item("t");
+        insert_item(&pool, &img_a).await.unwrap();
+        insert_item(&pool, &img_b).await.unwrap();
+        insert_item(&pool, &txt).await.unwrap();
+
+        // 软删除 a 和 t；活动查询应不再包含它们，但回收站与全量图片引用集合保留。
+        let moved = soft_delete_items(&pool, &["a".to_owned(), "t".to_owned()])
+            .await
+            .unwrap();
+        assert_eq!(moved.len(), 2);
+        assert_eq!(count_trashed_items(&pool).await.unwrap(), 2);
+        assert_eq!(
+            ids(&query_items(&pool, &ClipboardItemQuery::default())
+                .await
+                .unwrap()),
+            ["b"]
+        );
+
+        let all_imgs = list_all_image_file_names(&pool).await.unwrap();
+        assert!(all_imgs.contains("shared.png"));
+
+        // 还原 t 后恢复活跃，count_trashed_items 变为 1。
+        let restored = restore_deleted_items(&pool, &["t".to_owned()])
+            .await
+            .unwrap();
+        assert_eq!(restored, vec!["t"]);
+        assert_eq!(count_trashed_items(&pool).await.unwrap(), 1);
+        assert!(find_item_by_id(&pool, "t").await.unwrap().is_some());
+
+        // 永久清空 a：由于 b 仍引用 shared.png，unreferenced_image_files 不得将其列入待删。
+        let purged = purge_trashed_items(&pool, &["a".to_owned()]).await.unwrap();
+        assert_eq!(purged.removed, 1);
+        assert!(unreferenced_image_files(&pool, &purged.image_files)
+            .await
+            .unwrap()
+            .is_empty());
+
+        // 清空 b 后，shared.png 不再被任何行引用。
+        let cleared = clear_items(&pool, true, true).await.unwrap();
+        let unreferenced = unreferenced_image_files(&pool, &cleared.image_files)
+            .await
+            .unwrap();
+        assert_eq!(unreferenced, vec!["shared.png".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn purge_expired_trash_drops_only_items_older_than_cutoff() {
+        let pool = memory_pool().await;
+        insert_item(&pool, &sample_item("old")).await.unwrap();
+        insert_item(&pool, &sample_item("fresh")).await.unwrap();
+
+        let old_deleted = DateTime::from_timestamp(1_000, 0).unwrap();
+        let fresh_deleted = DateTime::from_timestamp(9_000, 0).unwrap();
+        sqlx::query("UPDATE clipboard_items SET deleted_at = ? WHERE id = 'old'")
+            .bind(old_deleted)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE clipboard_items SET deleted_at = ? WHERE id = 'fresh'")
+            .bind(fresh_deleted)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let cutoff = DateTime::from_timestamp(5_000, 0).unwrap();
+        let outcome = purge_expired_trash(&pool, cutoff).await.unwrap();
+        assert_eq!(outcome.removed, 1);
+        assert_eq!(count_trashed_items(&pool).await.unwrap(), 1);
+        let (remaining, total) = list_trashed_items(&pool, 20, 0).await.unwrap();
+        assert_eq!(total, 1);
+        assert_eq!(remaining[0].id, "fresh");
+    }
+
+    #[tokio::test]
+    async fn regex_search_matches_case_insensitively_and_rejects_invalid_pattern() {
+        let pool = memory_pool().await;
+        let mut a = sample_item("ip");
+        a.content = "server 192.168.10.42 ready".to_owned();
+        a.search_text = Some(a.content.clone());
+        let mut b = sample_item("other");
+        b.content = "plain text".to_owned();
+        b.search_text = Some("plain text".to_owned());
+        insert_item(&pool, &a).await.unwrap();
+        insert_item(&pool, &b).await.unwrap();
+
+        let (hits, total) = query_items_page(
+            &pool,
+            &ClipboardItemQuery {
+                keyword: Some(r"192\.168\.\d+\.\d+".to_owned()),
+                regex: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(total, 1);
+        assert_eq!(ids(&hits), ["ip"]);
+
+        let err = query_items_page(
+            &pool,
+            &ClipboardItemQuery {
+                keyword: Some("[unclosed".to_owned()),
+                regex: true,
+                ..Default::default()
+            },
+        )
+        .await;
+        assert!(err.is_err());
     }
 }

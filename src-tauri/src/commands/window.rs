@@ -99,8 +99,8 @@ pub async fn position_window(
 }
 
 #[tauri::command]
-pub async fn set_clipboard_window_pinned(pinned: bool) {
-    window::set_clipboard_window_pinned(pinned);
+pub async fn set_clipboard_window_pinned(app: AppHandle, pinned: bool) {
+    window::set_clipboard_window_pinned(&app, pinned);
 }
 
 /// 临时暂停剪贴板窗口自动隐藏，避免系统文件选择等原生交互触发失焦收窗。
@@ -131,4 +131,38 @@ pub async fn close_clipboard_preview(app: AppHandle) -> Result<()> {
 #[tauri::command]
 pub async fn get_clipboard_preview_state() -> Result<Option<ClipboardPreviewState>> {
     window::preview::get_clipboard_preview_state()
+}
+
+/// 打开或激活独立图片查看器窗口并加载目标剪贴板条目。
+#[tauri::command]
+pub async fn open_image_viewer(
+    app: AppHandle,
+    item_id: String,
+    query: Option<crate::db::models::ClipboardItemQuery>,
+) -> Result<()> {
+    window::open_image_viewer(&app, item_id, query)
+}
+
+/// 动态调整指定窗口的不透明度（Windows 生效，20..=100）。
+#[tauri::command]
+pub async fn set_window_opacity(app: AppHandle, label: String, opacity: u8) -> Result<()> {
+    window::apply_window_opacity(&app, &label, opacity)
+}
+
+/// 设置图片查看器窗口置顶。
+#[tauri::command]
+pub async fn set_image_viewer_always_on_top(app: AppHandle, always_on_top: bool) -> Result<()> {
+    window::set_image_viewer_always_on_top(&app, always_on_top)
+}
+
+/// 切换图片查看器极简贴图模式（无边框置顶、小窗化）。
+#[tauri::command]
+pub async fn set_image_viewer_pin_mode(app: AppHandle, pin_mode: bool) -> Result<()> {
+    window::set_image_viewer_pin_mode(&app, pin_mode)
+}
+
+/// 将剪贴板主窗口重置回默认 360×600 尺寸并取消贴边隐藏。
+#[tauri::command]
+pub async fn reset_clipboard_window_size(app: AppHandle) -> Result<()> {
+    window::reset_clipboard_window_size(&app)
 }

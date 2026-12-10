@@ -17,16 +17,39 @@ import type {
   ClipboardApp,
   ClipboardGroupInput,
   ClipboardGroupRecord,
+  ClipboardItem,
   ClipboardItemPage,
   ClipboardItemQuery,
+  ClipboardItemSelectionEntry,
+  ClipboardItemSort,
   ClipboardKind,
+  ClipboardRange,
   ClipboardSubKind,
+  CompressImagesResult,
+  ImageCropMode,
+  ImageCropRect,
+  ImageCropResult,
+  ImageExportFormat,
+  ImageViewerPayload,
+  ListenStatusPayload,
+  PasteStackSnapshot,
+  StitchDirection,
+  StorageCleanupScan,
+  TextExportFormat,
+  TextExportSummary,
+  TextTransformKind,
+  TrashedClipboardItemPage,
   UpdateNoteResult,
 } from "@/types/clipboard";
 import type { Settings, SettingsPatch } from "@/types/settings";
 import { getMessageApi, getModalApi } from "@/utils/feedback";
 import { log } from "@/utils/log";
+import { showUndoDeleteToast } from "@/utils/undoToast";
 import { confirmClearClipboardItems } from "./confirmClearClipboardItems";
+import {
+  showLocalExportResultMessage,
+  showSavedWithOpenFolderMessage,
+} from "./exportFeedback";
 
 /**
  * Rust 端 `AppError` 序列化后的形状：`kind` 用于按变体分流，`message` 给用户看。
@@ -264,6 +287,16 @@ export interface UpdateDownloadProgress {
   downloaded: number;
   total: number | null;
   progress: number | null;
+}
+
+export type SaveClipboardGroupStatus = "saved" | "cancelled" | "empty";
+
+export interface SaveClipboardGroupResult {
+  status: SaveClipboardGroupStatus;
+  path: string | null;
+  exportedImages: number;
+  exportedFiles: number;
+  skippedCount: number;
 }
 
 export interface OnboardingLegacyDataDetection {
@@ -793,6 +826,16 @@ export const setAutostart = (enabled: boolean) => {
 };
 
 /**
+ * 列出历史记录实际引用过的来源应用，供主窗口来源应用筛选使用。
+ */
+export const listClipboardSourceApps = () => {
+  return call<ClipboardApp[]>(
+    TAURI_COMMAND.LIST_CLIPBOARD_SOURCE_APPS,
+    "commands:labels.loadApps",
+  );
+};
+
+/**
  * 列出可过滤应用：DB 已知应用加上当前运行中应用。
  */
 export const listAllApps = () => {
@@ -830,6 +873,30 @@ export const deleteUnreferencedClipboardApps = (ids: string[]) => {
 export const listClipboardItems = (query: ClipboardItemQuery) => {
   return call<ClipboardItemPage>(
     TAURI_COMMAND.LIST_CLIPBOARD_ITEMS,
+    "commands:labels.loadClipboardList",
+    { query },
+  );
+};
+
+/**
+ * 按 id 查询单条剪贴板条目摘要与展示元信息，缺失或已删除返回 null。
+ */
+export const getClipboardItem = (id: string) => {
+  return call<ClipboardItem | null>(
+    TAURI_COMMAND.GET_CLIPBOARD_ITEM,
+    "commands:labels.loadClipboardList",
+    { id },
+  );
+};
+
+/**
+ * 轻量查询当前过滤条件下的条目标识与保护状态，供全选和跨页 Shift 范围选择使用。
+ */
+export const listClipboardItemSelectionEntries = (
+  query: ClipboardItemQuery,
+) => {
+  return call<ClipboardItemSelectionEntry[]>(
+    TAURI_COMMAND.LIST_CLIPBOARD_ITEM_SELECTION_ENTRIES,
     "commands:labels.loadClipboardList",
     { query },
   );
@@ -908,16 +975,140 @@ export const deleteClipboardGroup = async (id: string) => {
 };
 
 /**
- * 将单条剪贴板记录移动到指定自定义分组。
+ * 在系统文件管理器中打开已导出的本地目录或定位已导出的图片文件。
  */
-export const updateClipboardItemGroup = async (id: string, groupId: string) => {
+export const openExportedDirectory = (path: string) => {
+  return call<void>(
+    TAURI_COMMAND.OPEN_EXPORTED_DIRECTORY,
+    "commands:labels.openDirectory",
+    { path },
+  );
+};
+
+/**
+ * 将自定义分组内的图片与文件记录保存到用户选择的本地目录。
+ * 空分组提示 info，用户取消静默返回，部分源文件缺失时提示 warning。
+ */
+export const saveClipboardGroupToLocal = async (id: string) => {
+  const result = await call<SaveClipboardGroupResult>(
+    TAURI_COMMAND.SAVE_CLIPBOARD_GROUP_TO_LOCAL,
+    "commands:labels.saveClipboardGroupToLocal",
+    { id },
+  );
+
+  showLocalExportResultMessage(
+    result,
+    "commands:messages.clipboardGroupExportEmpty",
+    openExportedDirectory,
+  );
+
+  return result;
+};
+
+/**
+ * 将多选勾选记录中的图片与文件保存到用户选择的本地文件夹。
+ */
+export const saveClipboardItemsToLocal = async (
+  ids: string[],
+  sort?: ClipboardItemSort,
+) => {
+  const result = await call<SaveClipboardGroupResult>(
+    TAURI_COMMAND.SAVE_CLIPBOARD_ITEMS_TO_LOCAL,
+    "commands:labels.saveSelectedToLocal",
+    { ids, sort },
+  );
+
+  showLocalExportResultMessage(
+    result,
+    "commands:messages.batchExportEmpty",
+    openExportedDirectory,
+  );
+
+  return result;
+};
+
+/**
+ * 将单条剪贴板记录移动到指定自定义分组，或传入 `null` 移出分组（设为未分组）。
+ */
+export const updateClipboardItemGroup = async (
+  id: string,
+  groupId: string | null,
+) => {
   await call<void>(
     TAURI_COMMAND.UPDATE_CLIPBOARD_ITEM_GROUP,
     "commands:labels.moveToGroup",
     { groupId, id },
   );
 
-  getMessageApi().success(i18n.t("commands:messages.itemMovedToGroup"));
+  getMessageApi().success(
+    i18n.t(
+      groupId === null
+        ? "commands:messages.itemRemovedFromGroup"
+        : "commands:messages.itemMovedToGroup",
+    ),
+  );
+};
+
+/**
+ * 批量将选中的剪贴板记录移动到指定自定义分组，或传入 `null` 批量移出分组。
+ */
+export const updateClipboardItemsGroup = async (
+  ids: string[],
+  groupId: string | null,
+  groupName?: string,
+) => {
+  const moved = await call<number>(
+    TAURI_COMMAND.UPDATE_CLIPBOARD_ITEMS_GROUP,
+    "commands:labels.moveToGroup",
+    { groupId, ids },
+  );
+
+  let messageText: string;
+  if (groupId === null) {
+    messageText = i18n.t("commands:messages.batchRemovedFromGroup", {
+      count: moved,
+    });
+  } else if (groupName) {
+    messageText = i18n.t("commands:messages.batchMovedToNamedGroup", {
+      count: moved,
+      group: groupName,
+    });
+  } else {
+    messageText = i18n.t("commands:messages.batchMovedToGroup", {
+      count: moved,
+    });
+  }
+
+  getMessageApi().success(messageText);
+
+  return moved;
+};
+
+/**
+ * 批量设置选中剪贴板记录的收藏状态。
+ */
+export const setClipboardItemsFavorite = async (
+  ids: string[],
+  isFavorite: boolean,
+) => {
+  const updated = await call<number>(
+    TAURI_COMMAND.SET_CLIPBOARD_ITEMS_FAVORITE,
+    isFavorite
+      ? "commands:labels.toggleFavorite"
+      : "commands:labels.cancelFavorite",
+    { ids, isFavorite },
+  );
+
+  getMessageApi().success(
+    i18n.t(
+      isFavorite
+        ? "commands:messages.batchFavoriteAdded"
+        : "commands:messages.batchFavoriteRemoved",
+      { count: updated },
+    ),
+  );
+
+  return updated;
 };
 
 /**
@@ -968,7 +1159,12 @@ export const saveClipboardImageToFile = async (id: string) => {
   );
 
   if (path !== null) {
-    getMessageApi().success(i18n.t("commands:messages.imageSaved"));
+    showSavedWithOpenFolderMessage({
+      level: "success",
+      onOpen: openExportedDirectory,
+      path,
+      text: i18n.t("commands:messages.imageSaved"),
+    });
   }
 
   return path;
@@ -1017,6 +1213,74 @@ export const startDragClipboardItem = (id: string) => {
     "commands:labels.drag",
     { id },
   );
+};
+
+/**
+ * 启动多选条目的 OS 级批量 drag-out：拖出为多文件集合或合并纯文本。
+ */
+export const startDragClipboardItems = (ids: string[]) => {
+  return call<void>(
+    TAURI_COMMAND.START_DRAG_CLIPBOARD_ITEMS,
+    "commands:labels.drag",
+    { ids },
+  );
+};
+
+/**
+ * 打开或激活独立图片查看器窗口并展示目标剪贴板图片。
+ */
+export const openImageViewer = (itemId: string, query?: ClipboardItemQuery) => {
+  return call<void>(
+    TAURI_COMMAND.OPEN_IMAGE_VIEWER,
+    "commands:labels.openImageViewer",
+    { itemId, query },
+  );
+};
+
+/**
+ * 获取图片查看器窗口当前目标（或指定 `itemId`）的原图路径与元信息。
+ */
+export const getImageViewerItem = (itemId?: string) => {
+  return call<ImageViewerPayload | null>(
+    TAURI_COMMAND.GET_IMAGE_VIEWER_ITEM,
+    "commands:labels.loadImageViewer",
+    { itemId },
+  );
+};
+
+/**
+ * 使用系统离线 OCR 提取剪贴板图片中的文字，默认顺带写入系统剪贴板。
+ */
+export const recognizeClipboardImageText = (
+  id: string,
+  copyToClipboard = true,
+) => {
+  return call<string>(
+    TAURI_COMMAND.RECOGNIZE_CLIPBOARD_IMAGE_TEXT,
+    "commands:labels.ocrImage",
+    { copyToClipboard, id },
+  );
+};
+
+/**
+ * 把指定纯文本写入系统剪贴板（用于 OCR 文本二次复制等），自动触发成功 toast。
+ */
+export const copyPlainTextToClipboard = async (
+  text: string,
+  options?: { isReplay?: boolean; silent?: boolean },
+) => {
+  await call<void>(
+    TAURI_COMMAND.COPY_PLAIN_TEXT_TO_CLIPBOARD,
+    "commands:labels.copyText",
+    {
+      isReplay: options?.isReplay,
+      text,
+    },
+  );
+
+  if (!options?.silent) {
+    getMessageApi().success(i18n.t("commands:messages.copied"));
+  }
 };
 
 /**
@@ -1118,9 +1382,143 @@ export const deleteClipboardItem = async (
     { id },
   );
 
-  getMessageApi().success(i18n.t("commands:messages.deleted"));
+  showUndoDeleteToast(
+    i18n.t("commands:messages.deleted"),
+    [id],
+    async (undoIds) => {
+      const restored = await restoreClipboardItems(undoIds);
+      if (restored.length > 0) {
+        getMessageApi().success(
+          i18n.t("commands:messages.restored", { count: restored.length }),
+        );
+      }
+    },
+  );
 
   return true;
+};
+
+/**
+ * 判断多选条目在当前分组视图与保护设置下是否允许删除。
+ */
+const canDeleteSelectionEntry = (
+  entry: ClipboardItemSelectionEntry,
+  range: ClipboardRange,
+) => {
+  const contentSettings = settingsState.clipboard?.content;
+
+  if (entry.isPinned && !(contentSettings?.deletePinnedItems ?? false)) {
+    return false;
+  }
+
+  if (!entry.isFavorite) return true;
+
+  if (!(contentSettings?.deleteFavoriteItems ?? false)) {
+    return false;
+  }
+
+  if (!(contentSettings?.deleteFavoriteItemsOnlyInFavoriteGroup ?? true)) {
+    return true;
+  }
+
+  return range === "favorite";
+};
+
+/**
+ * 批量删除选中的剪贴板记录；自动跳过受保护的收藏或置顶项，并按设置弹出确认框。
+ */
+export const deleteClipboardItems = async (
+  entries: ClipboardItemSelectionEntry[],
+  range: ClipboardRange,
+): Promise<string[]> => {
+  if (entries.length === 0) return [];
+
+  const contentSettings = settingsState.clipboard?.content;
+  const deletable = entries.filter((entry) => {
+    return canDeleteSelectionEntry(entry, range);
+  });
+  const protectedCount = entries.length - deletable.length;
+
+  if (deletable.length === 0) {
+    getMessageApi().warning(
+      i18n.t("commands:messages.batchDeleteAllProtected"),
+    );
+
+    return [];
+  }
+
+  const needConfirm = deletable.some((entry) => {
+    if (entry.isFavorite) {
+      return contentSettings?.deleteFavoriteConfirm ?? true;
+    }
+
+    if (entry.isPinned) {
+      return contentSettings?.deletePinnedConfirm ?? true;
+    }
+
+    return contentSettings?.deleteConfirm ?? true;
+  });
+
+  if (needConfirm) {
+    const content =
+      protectedCount > 0
+        ? i18n.t("commands:batchDeleteConfirm.contentWithProtected", {
+            count: deletable.length,
+            protected: protectedCount,
+            total: entries.length,
+          })
+        : i18n.t("commands:batchDeleteConfirm.content", {
+            count: deletable.length,
+          });
+
+    const ok = await new Promise<boolean>((resolve) => {
+      getModalApi().confirm({
+        cancelText: i18n.t("common:actions.cancel"),
+        centered: true,
+        content,
+        okButtonProps: { danger: true },
+        okText: i18n.t("common:actions.delete"),
+        onCancel: () => {
+          return resolve(false);
+        },
+        onOk: () => {
+          return resolve(true);
+        },
+        title: i18n.t("commands:batchDeleteConfirm.title"),
+      });
+    });
+
+    if (!ok) return [];
+  }
+
+  const ids = deletable.map((entry) => {
+    return entry.id;
+  });
+
+  const removed = await call<number>(
+    TAURI_COMMAND.DELETE_CLIPBOARD_ITEMS,
+    "commands:labels.delete",
+    { ids },
+  );
+
+  const summaryMessage =
+    protectedCount > 0
+      ? i18n.t("commands:messages.batchDeletedPartial", {
+          count: removed,
+          protected: protectedCount,
+        })
+      : i18n.t("commands:messages.batchDeleted", { count: removed });
+
+  showUndoDeleteToast(summaryMessage, ids, async (undoIds) => {
+    const restored = await restoreClipboardItems(undoIds);
+    if (restored.length > 0) {
+      getMessageApi().success(
+        i18n.t("commands:messages.restored", { count: restored.length }),
+      );
+    }
+  });
+
+  return ids;
 };
 
 /**
@@ -1477,4 +1875,357 @@ export const hideContextMenus = async () => {
   } catch (error) {
     log.error("hide context menus failed", toAppError(error));
   }
+};
+
+export const revealSensitiveClipboardItemText = (id: string) => {
+  return call<string | null>(
+    TAURI_COMMAND.REVEAL_SENSITIVE_CLIPBOARD_ITEM_TEXT,
+    "commands:labels.revealSensitiveText",
+    { id },
+  );
+};
+
+export const updateClipboardItemText = (id: string, text: string) => {
+  return call<ClipboardItem>(
+    TAURI_COMMAND.UPDATE_CLIPBOARD_ITEM_TEXT,
+    "commands:labels.editText",
+    { id, text },
+  );
+};
+
+export const transformClipboardItemText = (
+  id: string,
+  mode: TextTransformKind,
+) => {
+  return call<ClipboardItem>(
+    TAURI_COMMAND.TRANSFORM_CLIPBOARD_ITEM_TEXT,
+    "commands:labels.transformText",
+    { id, mode },
+  );
+};
+
+export const mergeClipboardItemsText = (
+  ids: string[],
+  separator = "\n",
+  paste = false,
+) => {
+  return call<number>(
+    TAURI_COMMAND.MERGE_CLIPBOARD_ITEMS_TEXT,
+    paste ? "commands:labels.mergePaste" : "commands:labels.mergeCopy",
+    { ids, paste, separator },
+  );
+};
+
+export const exportClipboardGroupTextsToFile = (
+  format: TextExportFormat,
+  groupId?: string | null,
+  groupName?: string | null,
+) => {
+  return call<TextExportSummary | null>(
+    TAURI_COMMAND.EXPORT_CLIPBOARD_GROUP_TEXTS_TO_FILE,
+    "commands:labels.exportGroupTexts",
+    {
+      format,
+      groupId: groupId ?? void 0,
+      groupName: groupName ?? void 0,
+    },
+  );
+};
+
+export const listImageViewerIds = (query?: ClipboardItemQuery) => {
+  return call<string[]>(
+    TAURI_COMMAND.LIST_IMAGE_VIEWER_IDS,
+    "commands:labels.loadImageViewer",
+    { query },
+  );
+};
+
+export const flipClipboardImageItem = (id: string, horizontal: boolean) => {
+  return call<ImageViewerPayload>(
+    TAURI_COMMAND.FLIP_CLIPBOARD_IMAGE_ITEM,
+    "commands:labels.flipImage",
+    { horizontal, id },
+  );
+};
+
+export const copyClipboardImageBase64 = (id: string) => {
+  return call<number>(
+    TAURI_COMMAND.COPY_CLIPBOARD_IMAGE_BASE64,
+    "commands:labels.copyBase64",
+    { id },
+  );
+};
+
+export const openImageInDefaultApp = (id: string) => {
+  return call<void>(
+    TAURI_COMMAND.OPEN_IMAGE_IN_DEFAULT_APP,
+    "commands:labels.openInDefaultApp",
+    { id },
+  );
+};
+
+export const cropClipboardImageItem = (
+  id: string,
+  rect: ImageCropRect,
+  mode: ImageCropMode,
+) => {
+  return call<ImageCropResult>(
+    TAURI_COMMAND.CROP_CLIPBOARD_IMAGE_ITEM,
+    "commands:labels.cropImage",
+    { id, mode, rect },
+  );
+};
+
+export const decodeClipboardImageQr = (id: string) => {
+  return call<string[]>(
+    TAURI_COMMAND.DECODE_CLIPBOARD_IMAGE_QR,
+    "commands:labels.decodeQr",
+    { id },
+  );
+};
+
+export const getClipboardListenStatus = () => {
+  return call<ListenStatusPayload>(
+    TAURI_COMMAND.GET_CLIPBOARD_LISTEN_STATUS,
+    "commands:labels.loadListenStatus",
+  );
+};
+
+export const pauseClipboardListen = (minutes?: number) => {
+  return call<ListenStatusPayload>(
+    TAURI_COMMAND.PAUSE_CLIPBOARD_LISTEN,
+    "commands:labels.pauseListen",
+    { minutes },
+  );
+};
+
+export const resumeClipboardListen = () => {
+  return call<ListenStatusPayload>(
+    TAURI_COMMAND.RESUME_CLIPBOARD_LISTEN,
+    "commands:labels.resumeListen",
+  );
+};
+
+export const getPasteStackState = () => {
+  return call<PasteStackSnapshot>(
+    TAURI_COMMAND.GET_PASTE_STACK_STATE,
+    "commands:labels.loadPasteStack",
+  );
+};
+
+export const setPasteStackConfig = (enabled?: boolean, fifo?: boolean) => {
+  return call<PasteStackSnapshot>(
+    TAURI_COMMAND.SET_PASTE_STACK_CONFIG,
+    "commands:labels.updatePasteStack",
+    { enabled, fifo },
+  );
+};
+
+export const enqueuePasteStackItems = (ids: string[]) => {
+  return call<PasteStackSnapshot>(
+    TAURI_COMMAND.ENQUEUE_PASTE_STACK_ITEMS,
+    "commands:labels.updatePasteStack",
+    { ids },
+  );
+};
+
+export const clearPasteStack = () => {
+  return call<PasteStackSnapshot>(
+    TAURI_COMMAND.CLEAR_PASTE_STACK,
+    "commands:labels.updatePasteStack",
+  );
+};
+
+export const removePasteStackItem = (id: string) => {
+  return call<PasteStackSnapshot>(
+    TAURI_COMMAND.REMOVE_PASTE_STACK_ITEM,
+    "commands:labels.updatePasteStack",
+    { id },
+  );
+};
+
+export const pasteNextFromStack = () => {
+  return call<string | null>(
+    TAURI_COMMAND.PASTE_NEXT_FROM_STACK,
+    "commands:labels.paste",
+  );
+};
+
+export const setWindowOpacity = (label: string, opacity: number) => {
+  return call<void>(
+    TAURI_COMMAND.SET_WINDOW_OPACITY,
+    "commands:labels.setWindowOpacity",
+    { label, opacity },
+  );
+};
+
+export const setImageViewerAlwaysOnTop = (alwaysOnTop: boolean) => {
+  return call<void>(
+    TAURI_COMMAND.SET_IMAGE_VIEWER_ALWAYS_ON_TOP,
+    "commands:labels.pinImageViewer",
+    { alwaysOnTop },
+  );
+};
+
+export const resetClipboardWindowSize = () => {
+  return call<void>(
+    TAURI_COMMAND.RESET_CLIPBOARD_WINDOW_SIZE,
+    "commands:labels.resetWindowSize",
+  );
+};
+
+export const runAutoBackupNow = () => {
+  return call<string>(
+    TAURI_COMMAND.RUN_AUTO_BACKUP_NOW,
+    "commands:labels.exportBackup",
+  );
+};
+
+export const scanStorageCleanupSummary = (largeImageThresholdMb?: number) => {
+  return call<StorageCleanupScan>(
+    TAURI_COMMAND.SCAN_STORAGE_CLEANUP_SUMMARY,
+    "commands:labels.loadStorageUsage",
+    { largeImageThresholdMb },
+  );
+};
+
+export const cleanMissingFileItems = () => {
+  return call<number>(
+    TAURI_COMMAND.CLEAN_MISSING_FILE_ITEMS,
+    "commands:labels.cleanCache",
+  );
+};
+
+export const cleanOrphanImageFiles = () => {
+  return call<CleanCacheResult>(
+    TAURI_COMMAND.CLEAN_ORPHAN_IMAGE_FILES,
+    "commands:labels.cleanCache",
+  );
+};
+
+export const compressLargeClipboardImages = (
+  thresholdMb?: number,
+  maxDimension?: number,
+) => {
+  return call<CompressImagesResult>(
+    TAURI_COMMAND.COMPRESS_LARGE_CLIPBOARD_IMAGES,
+    "commands:labels.compressImages",
+    { maxDimension, thresholdMb },
+  );
+};
+
+export const openAutoBackupDirectory = () => {
+  return call<void>(
+    TAURI_COMMAND.OPEN_AUTO_BACKUP_DIRECTORY,
+    "commands:labels.openDirectory",
+  );
+};
+
+export const setImageViewerPinMode = (pinMode: boolean) => {
+  return call<void>(
+    TAURI_COMMAND.SET_IMAGE_VIEWER_PIN_MODE,
+    "commands:labels.pinImageViewer",
+    { pinMode },
+  );
+};
+
+export const restoreClipboardItems = (ids: string[]) => {
+  return call<string[]>(
+    TAURI_COMMAND.RESTORE_CLIPBOARD_ITEMS,
+    "commands:labels.restoreTrash",
+    { ids },
+  );
+};
+
+export const listTrashedClipboardItems = (limit = 50, offset = 0) => {
+  return call<TrashedClipboardItemPage>(
+    TAURI_COMMAND.LIST_TRASHED_CLIPBOARD_ITEMS,
+    "commands:labels.loadTrash",
+    { limit, offset },
+  );
+};
+
+export const countTrashedClipboardItems = () => {
+  return call<number>(
+    TAURI_COMMAND.COUNT_TRASHED_CLIPBOARD_ITEMS,
+    "commands:labels.loadTrash",
+  );
+};
+
+export const purgeTrashedClipboardItems = (ids: string[]) => {
+  return call<number>(
+    TAURI_COMMAND.PURGE_TRASHED_CLIPBOARD_ITEMS,
+    "commands:labels.purgeTrash",
+    { ids },
+  );
+};
+
+export const emptyClipboardTrash = () => {
+  return call<number>(
+    TAURI_COMMAND.EMPTY_CLIPBOARD_TRASH,
+    "commands:labels.emptyTrash",
+  );
+};
+
+export const previewTransformText = (text: string, mode: TextTransformKind) => {
+  return call<string>(
+    TAURI_COMMAND.PREVIEW_TRANSFORM_TEXT,
+    "commands:labels.transformText",
+    { mode, text },
+  );
+};
+
+export const exportClipboardItemsTextsToFile = (
+  ids: string[],
+  format: TextExportFormat,
+) => {
+  return call<TextExportSummary | null>(
+    TAURI_COMMAND.EXPORT_CLIPBOARD_ITEMS_TEXTS_TO_FILE,
+    "commands:labels.exportSelectedTexts",
+    { format, ids },
+  );
+};
+
+export const applyAutoGroupRulesToHistory = (onlyUngrouped = true) => {
+  return call<number>(
+    TAURI_COMMAND.APPLY_AUTO_GROUP_RULES_TO_HISTORY,
+    "commands:labels.applyAutoGroupRules",
+    { onlyUngrouped },
+  );
+};
+
+export const stitchClipboardImages = (
+  ids: string[],
+  direction: StitchDirection,
+  mode: ImageCropMode,
+) => {
+  return call<ImageCropResult>(
+    TAURI_COMMAND.STITCH_CLIPBOARD_IMAGES,
+    "commands:labels.stitchImages",
+    { direction, ids, mode },
+  );
+};
+
+export const saveAnnotatedClipboardImage = (
+  sourceItemId: string,
+  pngBase64: string,
+  mode: ImageCropMode,
+) => {
+  return call<ImageCropResult>(
+    TAURI_COMMAND.SAVE_ANNOTATED_CLIPBOARD_IMAGE,
+    "commands:labels.saveAnnotatedImage",
+    { mode, pngBase64, sourceItemId },
+  );
+};
+
+export const saveEncodedImageToFile = (
+  format: ImageExportFormat,
+  encodedBase64: string,
+  fileNameStem?: string,
+) => {
+  return call<string | null>(
+    TAURI_COMMAND.SAVE_ENCODED_IMAGE_TO_FILE,
+    "commands:labels.saveImage",
+    { encodedBase64, fileNameStem, format },
+  );
 };

@@ -15,7 +15,7 @@ interface NoteAnnotationProps {
  */
 const NoteAnnotation: FC<NoteAnnotationProps> = (props) => {
   const { note } = props;
-  const { keyword } = useSnapshot(clipboardViewState);
+  const { keyword, searchRegex } = useSnapshot(clipboardViewState);
 
   return (
     <div className="w-full whitespace-pre-wrap">
@@ -24,7 +24,12 @@ const NoteAnnotation: FC<NoteAnnotationProps> = (props) => {
         className="i-lucide:notebook-pen mr-0.5 inline-block size-3.5 translate-y-0.5 text-ant-primary"
       />
 
-      <Highlight className="break-words" keyword={keyword} text={note} />
+      <Highlight
+        className="break-words"
+        isRegex={searchRegex}
+        keyword={keyword}
+        text={note}
+      />
     </div>
   );
 };

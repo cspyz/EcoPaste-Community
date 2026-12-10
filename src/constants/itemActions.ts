@@ -38,6 +38,8 @@ export const ITEM_ACTION_ORDER: ItemAction[] = [
   "pastePath",
   "copy",
   "copyPlain",
+  "viewImage",
+  "ocrImage",
   "openLink",
   "sendEmail",
   "reveal",
@@ -68,6 +70,10 @@ export const ITEM_ACTION_META: Record<ItemAction, ItemActionMeta> = {
   note: {
     icon: "i-lucide:notebook-pen",
     labelKey: "quickActions.note",
+  },
+  ocrImage: {
+    icon: "i-lucide:scan-text",
+    labelKey: "quickActions.ocrImage",
   },
   openLink: {
     icon: "i-lucide:square-arrow-out-up-right",
@@ -102,6 +108,10 @@ export const ITEM_ACTION_META: Record<ItemAction, ItemActionMeta> = {
     activeLabelKey: "quickActions.starActive",
     icon: "i-lucide:star",
     labelKey: "quickActions.star",
+  },
+  viewImage: {
+    icon: "i-lucide:eye",
+    labelKey: "quickActions.viewImage",
   },
 };
 
@@ -258,6 +268,10 @@ export function isItemActionAvailable(action: ItemAction, item: ClipboardItem) {
       return hasClipboardAction(item, "sendEmail");
     case "copy":
       return hasClipboardAction(item, "copy");
+    case "viewImage":
+      return hasClipboardAction(item, "viewImage");
+    case "ocrImage":
+      return hasClipboardAction(item, "ocrImage");
     case "delete":
       return hasClipboardAction(item, "delete");
     case "note":

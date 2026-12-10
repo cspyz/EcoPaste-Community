@@ -5,8 +5,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { cn } from "@/utils/cn";
 
 const VIRTUOSO_SCROLLBAR_OPTIONS = {
+  overflow: {
+    x: "hidden",
+    y: "scroll",
+  },
   scrollbars: {
-    autoHide: "move",
+    autoHide: "scroll",
+    autoHideDelay: 400,
   },
 } satisfies PartialOptions;
 

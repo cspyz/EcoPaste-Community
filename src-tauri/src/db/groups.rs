@@ -5,8 +5,29 @@ use crate::core::Result;
 use crate::db::models::ClipboardGroup;
 
 const LIST_GROUPS_SQL: &str =
-    "SELECT id, name, icon, is_hidden, sort_order, created_at, updated_at FROM clipboard_groups \
-     ORDER BY sort_order ASC, created_at ASC";
+    "SELECT g.id, g.name, g.icon, g.is_hidden, g.sort_order, g.created_at, g.updated_at, \
+     COUNT(i.id) AS item_count \
+     FROM clipboard_groups g \
+     LEFT JOIN clipboard_items i ON i.group_id = g.id AND i.deleted_at IS NULL \
+     GROUP BY g.id \
+     ORDER BY g.sort_order ASC, g.created_at ASC";
+
+/// 按 `id` 查找单个自定义分组，不存在时返回 `None`。
+pub async fn find_group_by_id(pool: &SqlitePool, id: &str) -> Result<Option<ClipboardGroup>> {
+    let group = sqlx::query_as::<_, ClipboardGroup>(
+        "SELECT g.id, g.name, g.icon, g.is_hidden, g.sort_order, g.created_at, g.updated_at, \
+         COUNT(i.id) AS item_count \
+         FROM clipboard_groups g \
+         LEFT JOIN clipboard_items i ON i.group_id = g.id AND i.deleted_at IS NULL \
+         WHERE g.id = ? \
+         GROUP BY g.id",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+    .context("failed to find clipboard group by id")?;
+    Ok(group)
+}
 
 /// 列出全部分组，按 `sort_order` 升序（同序时按 `created_at` 兜底，保证顺序稳定）。
 pub async fn list_groups(pool: &SqlitePool) -> Result<Vec<ClipboardGroup>> {
@@ -121,6 +142,7 @@ mod tests {
             icon: "i-lets-icons:folder".to_owned(),
             is_hidden: false,
             sort_order,
+            item_count: 0,
             created_at: ts,
             updated_at: ts,
         }
@@ -236,5 +258,74 @@ mod tests {
         // 外键 ON DELETE SET NULL：分组删除后记录仍在，但 group_id 被置空。
         let item = find_item_by_id(&pool, "i").await.unwrap().unwrap();
         assert_eq!(item.group_id, None);
+    }
+
+    #[tokio::test]
+    async fn find_group_by_id_returns_matching_group() {
+        let pool = memory_pool().await;
+        insert_group(&pool, &sample_group("g1", 0)).await.unwrap();
+
+        let found = find_group_by_id(&pool, "g1").await.unwrap();
+        assert_eq!(found.map(|group| group.name), Some("name-g1".to_owned()));
+        assert!(find_group_by_id(&pool, "missing").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn list_groups_includes_item_counts() {
+        let pool = memory_pool().await;
+        insert_group(&pool, &sample_group("g1", 0)).await.unwrap();
+        insert_group(&pool, &sample_group("g2", 1)).await.unwrap();
+
+        let ts = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let make_item = |id: &str, group_id: Option<&str>| ClipboardItem {
+            id: id.to_owned(),
+            kind: ClipboardKind::Text,
+            sub_kind: None,
+            group_id: group_id.map(str::to_owned),
+            source_app_id: None,
+            content: format!("c-{id}"),
+            content_hash: content_hash(ClipboardKind::Text, &format!("c-{id}")),
+            search_text: None,
+            summary: None,
+            file_types: None,
+            size: None,
+            width: None,
+            height: None,
+            use_count: 1,
+            is_favorite: false,
+            is_pinned: false,
+            is_sensitive: false,
+            platform: Platform::Macos,
+            note: None,
+            created_at: ts,
+            updated_at: ts,
+            source_app_name: None,
+            source_app_icon_file: None,
+            source_app_icon_path: None,
+            image_thumbnail_path: None,
+            file_entries: None,
+            files_preview_kind: None,
+            available_actions: Vec::new(),
+            color_preview: None,
+            display_created_at: String::new(),
+        };
+
+        insert_item(&pool, &make_item("i1", Some("g1")))
+            .await
+            .unwrap();
+        insert_item(&pool, &make_item("i2", Some("g1")))
+            .await
+            .unwrap();
+        insert_item(&pool, &make_item("i3", None)).await.unwrap();
+
+        let groups = list_groups(&pool).await.unwrap();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].id, "g1");
+        assert_eq!(groups[0].item_count, 2);
+        assert_eq!(groups[1].id, "g2");
+        assert_eq!(groups[1].item_count, 0);
+
+        let g1 = find_group_by_id(&pool, "g1").await.unwrap().unwrap();
+        assert_eq!(g1.item_count, 2);
     }
 }

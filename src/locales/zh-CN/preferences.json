@@ -5,6 +5,41 @@
     "sponsorHint": "如果 EcoPaste 帮到了你，可以给项目一点支持。",
     "sponsorQrAlt": "赞赏二维码"
   },
+  "autoBackup": {
+    "backupCreated": "已生成自动备份：{{path}}",
+    "changeDir": "更改目录",
+    "chooseDir": "选择目录",
+    "defaultDirHint": "默认保存到数据目录下的 auto-backups 文件夹",
+    "openDir": "打开目录",
+    "pickTitle": "选择自动备份目录",
+    "resetDir": "还原默认目录"
+  },
+  "autoGroupRules": {
+    "addButton": "添加规则",
+    "addRuleTitle": "新增自动归类规则",
+    "applyAllItems": "重算全部活动记录",
+    "applyEmpty": "没有需要重新归类的历史记录",
+    "applySuccess": "已自动归类 {{count}} 条历史记录",
+    "applyToHistory": "应用到现有历史",
+    "applyUngroupedOnly": "仅处理未分组条目",
+    "appPlaceholder": "可选：来源应用（选择或输入进程名）",
+    "appTag": "应用：{{app}}",
+    "conditionRequired": "请至少填写内容类型、来源应用或关键词中的一项匹配条件",
+    "editRuleTitle": "编辑自动归类规则",
+    "empty": "暂未配置自动归类规则",
+    "groupPlaceholder": "选择目标分组 *",
+    "groupRequired": "请选择目标分组",
+    "invalidRegex": "正则表达式语法无效，请检查",
+    "isRegex": "正则匹配",
+    "keywordPlaceholder": "可选：内容/文件名包含文本或正则表达式",
+    "kindPlaceholder": "可选：限制内容类型",
+    "modalTitle": "智能自动归类规则",
+    "moveDown": "下移优先级",
+    "moveUp": "上移优先级",
+    "namePlaceholder": "规则名称 *",
+    "nameRequired": "请输入规则名称",
+    "saved": "自动归类规则已保存"
+  },
   "backup": {
     "export": {
       "confirmPassword": "确认密码",
@@ -58,12 +93,15 @@
       "text": "纯文本"
     },
     "numberSuffixes": {
+      "copies": "份",
+      "days": "天",
       "files": "个",
       "gb": "GB",
       "hours": "小时",
       "items": "条",
       "lines": "行",
       "mb": "MB",
+      "percent": "%",
       "px": "px",
       "seconds": "秒"
     },
@@ -187,6 +225,10 @@
         }
       },
       "appearance": {
+        "compactMode": {
+          "description": "压缩卡片间距与内边距，一屏展示更多历史条目。",
+          "title": "紧凑列表模式"
+        },
         "fileMaxCount": {
           "description": "限制文件记录在列表卡片中最多显示的文件数量。",
           "title": "文件最多显示数量"
@@ -219,9 +261,30 @@
             "light": "浅色"
           },
           "title": "主题"
+        },
+        "windowOpacity": {
+          "description": "调整剪贴板主窗口的不透明度（60% - 100%）。",
+          "title": "剪贴板窗口不透明度"
         }
       },
       "backup": {
+        "autoBackupDir": {
+          "controlLabel": "选择目录",
+          "description": "留空时默认保存在数据目录下的 auto-backups 子目录。",
+          "title": "自动备份保存目录"
+        },
+        "autoBackupEnabled": {
+          "description": "按设定间隔在后台自动生成剪贴板历史与设置的本地 ZIP 快照备份。",
+          "title": "定时自动备份"
+        },
+        "autoBackupIntervalDays": {
+          "description": "两次自动备份之间的最小天数间隔。",
+          "title": "自动备份间隔"
+        },
+        "autoBackupMaxKeep": {
+          "description": "超出保留份数时自动清理最早生成的自动备份文件。",
+          "title": "保留自动备份份数"
+        },
         "exportHistory": {
           "controlLabel": "导出",
           "description": "导出 .ecopastebak 备份包，默认使用密码加密。",
@@ -231,9 +294,26 @@
           "controlLabel": "导入",
           "description": "导入 .ecopastebak 备份包，支持合并或覆盖恢复。",
           "title": "导入备份"
+        },
+        "runAutoBackupNow": {
+          "controlLabel": "立即备份",
+          "description": "立即向自动备份目录写入一份最新快照。",
+          "title": "立即执行自动备份"
         }
       },
       "capture": {
+        "compressImageMaxDimension": {
+          "description": "超过阈值的大图会被等比缩放到此最大宽高后再无损重编码。",
+          "title": "大图压缩最大边长"
+        },
+        "compressImageThresholdMb": {
+          "description": "仅对原图文件大小超过此值的图片自动执行优化压缩。",
+          "title": "大图压缩触发阈值"
+        },
+        "compressLargeImages": {
+          "description": "自动压缩超过阈值的大体积截图以节省磁盘与滚动内存。",
+          "title": "采集大图自动压缩"
+        },
         "files": {
           "description": "关闭后，复制的文件和文件夹不会进入历史。",
           "title": "文件和文件夹"
@@ -254,10 +334,18 @@
           "description": "文本、HTML 或 RTF 超过此大小时不会进入历史。设为 0 表示不限制。",
           "title": "文本最大收录大小"
         },
+        "ocrAutoIndex": {
+          "description": "新图片入库后在后台静默执行 Windows OCR 提取文字并建入全文搜索索引。",
+          "title": "图片后台 OCR 自动建索引"
+        },
         "order": {
           "controlLabel": "管理",
           "description": "剪贴板同时包含多种格式时，按这个顺序选择要保存的内容。",
           "title": "采集顺序"
+        },
+        "recordInternalCopy": {
+          "description": "关闭时（默认），在 EcoPaste 软件内进行的任何复制或粘贴操作均不重复录入历史；开启后，OCR、裁切/打码、合并、框选 Ctrl+C 等新生成复制会记入历史（复用已有条目仍防重复克隆）。",
+          "title": "记录软件内复制"
         },
         "rtf": {
           "description": "关闭后，带 RTF 格式的文档富文本不会进入历史。",
@@ -312,6 +400,10 @@
         }
       },
       "copy": {
+        "exportUseNoteAsFilename": {
+          "description": "保存到本地导出图片/文件时，优先使用条目的备注名作为导出文件名。",
+          "title": "导出优先使用备注作文件名"
+        },
         "hideWindow": {
           "description": "从历史复制记录后，自动隐藏剪贴板窗口。",
           "title": "复制后隐藏窗口"
@@ -414,12 +506,22 @@
           "controlLabel": "打开",
           "description": "打开用于排查问题的运行日志目录。",
           "title": "日志目录"
+        },
+        "storageMaintenance": {
+          "controlLabel": "扫描与维护",
+          "description": "专项清理失效文件路径、孤立图片资产与批量无损瘦身历史大图。",
+          "title": "存储专项维护"
         }
       },
       "organizing": {
         "autoFavorite": {
           "description": "保存非空备注时，自动把该记录加入收藏。",
           "title": "有备注时自动收藏"
+        },
+        "autoGroupRules": {
+          "controlLabel": "配置规则",
+          "description": "配置按来源应用、类型或关键词正则自动归入指定分组的规则。",
+          "title": "智能自动归类规则"
         },
         "customGroups": {
           "controlLabel": "管理",
@@ -521,6 +623,11 @@
           "description": "检测到高置信度密钥、Token 等内容时，是否保存到历史记录。",
           "title": "收录敏感内容"
         },
+        "customPatterns": {
+          "description": "每行一条关键词或 /正则/ 模式（例如 sk- 或 /MY_SECRET_\\w+/），命中即视为敏感内容。",
+          "placeholder": "每行一条，例如：\nINTERNAL_KEY_\n/Bearer\\s+[A-Za-z0-9._-]+/",
+          "title": "自定义敏感词与正则规则"
+        },
         "redactSecrets": {
           "description": "对已收录的敏感内容保留头尾字符，中间用 * 显示。",
           "title": "脱敏显示"
@@ -536,6 +643,21 @@
           "description": "打开或隐藏偏好设置窗口。",
           "placeholder": "Alt+X",
           "title": "打开偏好设置窗口"
+        },
+        "pastePlainGlobal": {
+          "description": "将最近一条记录以纯文本格式直接粘贴到当前焦点应用。",
+          "placeholder": "Ctrl+Shift+V",
+          "title": "全局纯文本粘贴最新项"
+        },
+        "pasteStackNext": {
+          "description": "从顺序粘贴队列出队下一项并直接粘贴到当前焦点应用。",
+          "placeholder": "Alt+Shift+V",
+          "title": "全局粘贴栈下一项"
+        },
+        "toggleListen": {
+          "description": "一键暂停或恢复后台剪贴板监听。",
+          "placeholder": "Alt+Shift+P",
+          "title": "暂停 / 恢复剪贴板监听"
         },
         "winV": {
           "description": "按 Win+V 唤起 EcoPaste，替代 Windows 系统剪贴板历史面板。",
@@ -582,6 +704,10 @@
         }
       },
       "window": {
+        "edgeAutoHide": {
+          "description": "固定主窗口且拖到屏幕左/右/上边缘时，失去焦点自动折叠贴边，鼠标移入滑出。",
+          "title": "固定窗口贴边自动隐藏"
+        },
         "idleDestroySeconds": {
           "description": "偏好设置、预览和右键菜单等非剪贴板窗口隐藏超过此时间后释放 WebView，下次使用时自动重建。",
           "title": "非剪贴板窗口空闲释放"
@@ -681,5 +807,20 @@
     "reset": "还原默认目录",
     "resetConfirmContent": "将把当前历史数据库、设置文件和资源缓存迁回默认数据目录，并在迁移成功后删除当前自定义数据目录。",
     "resetConfirmTitle": "还原默认数据目录"
+  },
+  "storageMaintenance": {
+    "cleanButton": "立即清理",
+    "compressButton": "批量压缩",
+    "imagesCompressed": "已优化压缩 {{compressed}} 张大图，节省 {{size}}",
+    "largeSummary": "发现 {{count}} 张超过 {{threshold}} MB 的历史图片，合计 {{size}}（最大边 {{maxDim}} px）",
+    "largeTitle": "高体积历史图片瘦身",
+    "missingCleaned": "已移除 {{count}} 条失效文件路径记录",
+    "missingSummary": "检测到 {{count}} 条源文件已不存在的文件剪贴板记录",
+    "missingTitle": "失效文件记录",
+    "modalTitle": "存储专项维护与瘦身",
+    "orphanSummary": "发现 {{count}} 个未被数据库引用的图片文件，占用 {{size}}",
+    "orphansCleaned": "已清理 {{count}} 个孤立文件，释放 {{size}}",
+    "orphanTitle": "孤立图片资产",
+    "rescan": "重新扫描"
   }
 }

@@ -5,10 +5,10 @@ import type { ClipboardItem, ClipboardItemQuery } from "@/types/clipboard";
 /**
  * 后端分页大小。保持略大于一屏的原有取值，range cache 以此对齐请求边界。
  */
-const PAGE_SIZE = 30;
-const PRELOAD_ROWS = 30;
-const CACHE_MAX_ROWS = 180;
-const CACHE_KEEP_RADIUS = 90;
+const PAGE_SIZE = 40;
+const PRELOAD_ROWS = 60;
+const CACHE_MAX_ROWS = 900;
+const CACHE_KEEP_RADIUS = 400;
 
 interface ClipboardItemsRange {
   end: number;
@@ -107,6 +107,27 @@ export const useClipboardItems = (query: ClipboardItemQuery) => {
         if (options.token !== requestTokenRef.current) return;
 
         const nextTotal = Math.max(0, page.total);
+        if (
+          options.replace &&
+          page.list.length === 0 &&
+          nextTotal > 0 &&
+          range.start > 0
+        ) {
+          const fallbackStart = Math.max(0, nextTotal - PAGE_SIZE);
+          const fallbackEnd = nextTotal - 1;
+          viewRangeRef.current = {
+            end: fallbackEnd,
+            start: fallbackStart,
+          };
+
+          void fetchRange(fallbackStart, fallbackEnd, {
+            force: true,
+            replace: true,
+            token: options.token,
+          });
+          return;
+        }
+
         const nextItems = options.replace
           ? new Map<number, ClipboardItem>()
           : new Map(itemsRef.current);
@@ -302,24 +323,34 @@ export const useClipboardItems = (query: ClipboardItemQuery) => {
 
   useEffect(() => {
     queryRef.current = {
+      dateRange: query.dateRange,
       favorite: query.favorite,
       group: query.group,
       groupId: query.groupId,
+      hasNote: query.hasNote,
       keyword: query.keyword,
       kind: query.kind,
       pinned: query.pinned,
+      regex: query.regex,
       sort: query.sort,
+      sourceAppId: query.sourceAppId,
+      ungroupedOnly: query.ungroupedOnly,
     };
     resetAndReload();
   }, [
     resetAndReload,
+    query.dateRange,
     query.favorite,
     query.group,
     query.groupId,
+    query.hasNote,
     query.keyword,
     query.kind,
     query.pinned,
+    query.regex,
     query.sort,
+    query.sourceAppId,
+    query.ungroupedOnly,
   ]);
 
   return {

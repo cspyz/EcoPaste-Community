@@ -28,6 +28,8 @@ const GITHUB_URL: &str = "https://github.com/EcoPasteHub/EcoPaste";
 
 const MENU_PREFERENCE: &str = "tray::preference";
 const MENU_TOGGLE_LISTEN: &str = "tray::toggle_listen";
+const MENU_PAUSE_5M: &str = "tray::pause_5m";
+const MENU_PAUSE_15M: &str = "tray::pause_15m";
 const MENU_OPEN_SOURCE: &str = "tray::open_source";
 const MENU_CHECK_FOR_UPDATES: &str = "tray::check_for_updates";
 const MENU_RELAUNCH: &str = "tray::relaunch";
@@ -62,8 +64,8 @@ pub fn init(app: &AppHandle, settings: &Settings) -> Result<()> {
             } = event
             {
                 let app = tray.app_handle().clone();
-                if let Err(err) = window::show_window(&app, CLIPBOARD_WINDOW_LABEL) {
-                    log::error!("tray left-click show main failed: {err:?}");
+                if let Err(err) = window::toggle_window(&app, CLIPBOARD_WINDOW_LABEL) {
+                    log::error!("tray left-click toggle main failed: {err:?}");
                 }
             }
             #[cfg(not(target_os = "windows"))]
@@ -94,6 +96,13 @@ pub fn apply(app: &AppHandle, settings: &Settings) -> Result<()> {
     tray.set_visible(settings.general.tray_icon)
         .context("tray set_visible failed")?;
     Ok(())
+}
+
+/// 对外暴露的托盘菜单刷新入口：监听状态 / 定时器自动恢复时同步托盘菜单文案。
+pub fn refresh_menu(app: &AppHandle) {
+    if let Err(err) = rebuild_menu(app) {
+        log::warn!("refresh tray menu failed: {err}");
+    }
 }
 
 /// 重建菜单但不动可见性，用于「停止/开启监听」翻转后只刷文案。
@@ -148,7 +157,7 @@ fn build_menu(
         tray_i18n::label(
             lang,
             if paused {
-                Key::StartListening
+                Key::ResumeListening
             } else {
                 Key::StopListening
             },
@@ -157,6 +166,22 @@ fn build_menu(
         None::<&str>,
     )
     .context("build toggle_listen menu item")?;
+    let pause_5m = MenuItem::with_id(
+        app,
+        MENU_PAUSE_5M,
+        tray_i18n::label(lang, Key::Pause5Minutes),
+        true,
+        None::<&str>,
+    )
+    .context("build pause_5m menu item")?;
+    let pause_15m = MenuItem::with_id(
+        app,
+        MENU_PAUSE_15M,
+        tray_i18n::label(lang, Key::Pause15Minutes),
+        true,
+        None::<&str>,
+    )
+    .context("build pause_15m menu item")?;
     let open_source = MenuItem::with_id(
         app,
         MENU_OPEN_SOURCE,
@@ -204,6 +229,8 @@ fn build_menu(
         .items(&[
             &preference,
             &toggle_listen,
+            &pause_5m,
+            &pause_15m,
             &sep1,
             &open_source,
             &check_for_updates,
@@ -226,12 +253,25 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
         }
         MENU_TOGGLE_LISTEN => {
             if let Some(pause) = app.try_state::<WatcherPause>() {
-                let next = !pause.is_paused();
-                pause.set_paused(next);
-                log::info!("clipboard watcher paused = {next}");
-                if let Err(err) = rebuild_menu(app) {
-                    log::warn!("rebuild tray menu after toggle failed: {err}");
+                if pause.is_paused() {
+                    pause.resume(app);
+                    log::info!("clipboard watcher resumed from tray");
+                } else {
+                    pause.pause_indefinitely(app);
+                    log::info!("clipboard watcher paused from tray");
                 }
+            }
+        }
+        MENU_PAUSE_5M => {
+            if let Some(pause) = app.try_state::<WatcherPause>() {
+                pause.pause_for_minutes(app, 5);
+                log::info!("clipboard watcher paused for 5 minutes from tray");
+            }
+        }
+        MENU_PAUSE_15M => {
+            if let Some(pause) = app.try_state::<WatcherPause>() {
+                pause.pause_for_minutes(app, 15);
+                log::info!("clipboard watcher paused for 15 minutes from tray");
             }
         }
         MENU_OPEN_SOURCE => {

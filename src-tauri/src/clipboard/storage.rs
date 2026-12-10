@@ -13,12 +13,17 @@
 //! 缩略图的解码/缩放/编码不在复制热路径上——`store` 只写原图，缩略图由
 //! [`ImageStore::ensure_thumbnail`] 在前端首次取图时懒生成并缓存。
 
+use std::collections::HashSet;
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use anyhow::Context;
 use blake3::Hasher;
 use clipboard_rs::common::{RustImage, RustImageData};
+use image::codecs::png::{CompressionType, FilterType as PngFilterType, PngEncoder};
+use image::imageops::FilterType as ResizeFilter;
+use image::{DynamicImage, GenericImageView, ImageFormat};
 use tauri::AppHandle;
 
 use super::payload::ImagePayload;
@@ -158,6 +163,22 @@ impl ImageStore {
     }
 }
 
+/// 校验图片文件名：必须是单层 `<name>.png`，不含路径分隔符 / 父目录引用。
+pub fn validate_image_file_name(file_name: &str) -> Result<()> {
+    let invalid = file_name.is_empty()
+        || file_name.contains('/')
+        || file_name.contains('\\')
+        || file_name.contains("..")
+        || !file_name.ends_with(".png");
+
+    if invalid {
+        return Err(AppError::Clipboard(format!(
+            "invalid image file name: {file_name:?}"
+        )));
+    }
+    Ok(())
+}
+
 /// 分片子目录名：取来源串前 2 个字符（hash 恒为 hex，必有 2 位）；
 /// 异常短串兜底为 `00`，保证始终有一层分片。
 fn shard_dir(src: &str) -> &str {
@@ -222,6 +243,242 @@ fn encode_thumbnail(png_bytes: &[u8]) -> Result<Vec<u8>> {
 
 fn clip_err<E: std::fmt::Display>(err: E) -> AppError {
     AppError::Clipboard(err.to_string())
+}
+
+/// 若 `Files` 条目的 `content` 仅包含单个本地图片文件且扩展名为常见位图格式，返回其路径。
+pub fn single_image_file_path(content: &str) -> Option<PathBuf> {
+    let mut lines = content
+        .split('\n')
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    let first = lines.next()?;
+    if lines.next().is_some() {
+        return None;
+    }
+    let path = PathBuf::from(first);
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    if matches!(
+        ext.as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "svg" | "avif"
+    ) {
+        Some(path)
+    } else {
+        None
+    }
+}
+
+/// 用更紧凑的 PNG 编码压缩字节，并在需要时按比例限制最长边。
+/// 返回 `(png_bytes, width, height)`。
+pub fn compress_png_bytes(png_bytes: &[u8], max_dimension: u32) -> Result<(Vec<u8>, u32, u32)> {
+    let decoded =
+        image::load_from_memory_with_format(png_bytes, ImageFormat::Png).map_err(clip_err)?;
+    let resized = if max_dimension > 0
+        && (decoded.width() > max_dimension || decoded.height() > max_dimension)
+    {
+        decoded.resize(max_dimension, max_dimension, ResizeFilter::Lanczos3)
+    } else {
+        decoded
+    };
+
+    let out_bytes = encode_dynamic_image_best_png(&resized)?;
+    Ok((out_bytes, resized.width(), resized.height()))
+}
+
+/// 当原始截图大于等于阈值时压缩：返回压缩后的 [`ImagePayload`]（若未变小则保持原尺寸字节）。
+pub fn compress_image_payload(payload: &ImagePayload, max_dimension: u32) -> Result<ImagePayload> {
+    let (compressed_bytes, width, height) = compress_png_bytes(&payload.bytes, max_dimension)?;
+    if compressed_bytes.len() < payload.bytes.len() {
+        Ok(ImagePayload {
+            bytes: compressed_bytes,
+            width,
+            height,
+        })
+    } else {
+        Ok(payload.clone())
+    }
+}
+
+/// 将 `DynamicImage` 编码为高压缩率 PNG 字节。
+pub fn encode_dynamic_image_best_png(image: &DynamicImage) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let encoder = PngEncoder::new_with_quality(
+        Cursor::new(&mut out),
+        CompressionType::Best,
+        PngFilterType::Adaptive,
+    );
+    image.write_with_encoder(encoder).map_err(clip_err)?;
+    Ok(out)
+}
+
+/// 从磁盘加载图片并解码为 [`DynamicImage`]（优先 PNG，Windows 下用系统 WIC 兜底 JPG/WebP/BMP/GIF）。
+pub fn decode_image_to_rgba(path: &Path) -> Result<DynamicImage> {
+    if !path.is_file() {
+        return Err(AppError::Clipboard(format!(
+            "image file does not exist: {}",
+            path.display()
+        )));
+    }
+    let bytes = std::fs::read(path)
+        .with_context(|| format!("failed to read image file: {}", path.display()))?;
+
+    if let Ok(img) = image::load_from_memory_with_format(&bytes, ImageFormat::Png) {
+        return Ok(img);
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(img) = decode_image_with_wic(&bytes) {
+            return Ok(img);
+        }
+    }
+
+    if let Ok(rust_img) = RustImageData::from_bytes(&bytes) {
+        let png = rust_img.to_png().map_err(clip_err)?;
+        let img = image::load_from_memory_with_format(png.get_bytes(), ImageFormat::Png)
+            .map_err(clip_err)?;
+        return Ok(img);
+    }
+
+    Err(AppError::Clipboard(format!(
+        "unsupported or corrupt image file: {}",
+        path.display()
+    )))
+}
+
+#[cfg(target_os = "windows")]
+fn decode_image_with_wic(bytes: &[u8]) -> Result<DynamicImage> {
+    use windows::Graphics::Imaging::{
+        BitmapAlphaMode, BitmapDecoder, BitmapPixelFormat, BitmapTransform, ColorManagementMode,
+        ExifOrientationMode,
+    };
+    use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe {
+                    CoUninitialize();
+                }
+            }
+        }
+    }
+
+    let _com = unsafe {
+        match CoInitializeEx(None, COINIT_MULTITHREADED) {
+            Ok(()) => ComGuard(true),
+            Err(err) if err.code().0 == -2_147_417_850 => ComGuard(false),
+            Err(err) => {
+                return Err(AppError::Clipboard(format!(
+                    "failed to initialize COM for image decode: {err}"
+                )));
+            }
+        }
+    };
+
+    let stream = InMemoryRandomAccessStream::new().map_err(clip_err)?;
+    let writer = DataWriter::CreateDataWriter(&stream).map_err(clip_err)?;
+    writer.WriteBytes(bytes).map_err(clip_err)?;
+    writer
+        .StoreAsync()
+        .map_err(clip_err)?
+        .get()
+        .map_err(clip_err)?;
+    writer
+        .FlushAsync()
+        .map_err(clip_err)?
+        .get()
+        .map_err(clip_err)?;
+    let _ = writer.DetachStream();
+    stream.Seek(0).map_err(clip_err)?;
+
+    let decoder = BitmapDecoder::CreateAsync(&stream)
+        .map_err(clip_err)?
+        .get()
+        .map_err(clip_err)?;
+    let width = decoder.OrientedPixelWidth().map_err(clip_err)?;
+    let height = decoder.OrientedPixelHeight().map_err(clip_err)?;
+    let transform = BitmapTransform::new().map_err(clip_err)?;
+    let provider = decoder
+        .GetPixelDataTransformedAsync(
+            BitmapPixelFormat::Rgba8,
+            BitmapAlphaMode::Straight,
+            &transform,
+            ExifOrientationMode::RespectExifOrientation,
+            ColorManagementMode::ColorManageToSRgb,
+        )
+        .map_err(clip_err)?
+        .get()
+        .map_err(clip_err)?;
+    let raw = provider.DetachPixelData().map_err(clip_err)?;
+    let buffer = image::RgbaImage::from_raw(width, height, raw.to_vec())
+        .ok_or_else(|| AppError::Clipboard("decoded WIC pixel buffer size mismatch".to_owned()))?;
+    Ok(DynamicImage::ImageRgba8(buffer))
+}
+
+/// 按矩形区域无损裁剪图片并重新编码为 PNG 字节。
+pub fn crop_image_file_to_png_bytes(
+    path: &Path,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+) -> Result<(Vec<u8>, u32, u32)> {
+    let img = decode_image_to_rgba(path)?;
+    let (img_w, img_h) = img.dimensions();
+    if width == 0 || height == 0 || x >= img_w || y >= img_h {
+        return Err(AppError::Clipboard(format!(
+            "crop rectangle ({x}, {y}, {width}x{height}) is outside image bounds ({img_w}x{img_h})"
+        )));
+    }
+    let clamped_w = width.min(img_w - x);
+    let clamped_h = height.min(img_h - y);
+    let cropped = img.crop_imm(x, y, clamped_w, clamped_h);
+
+    let mut out = Vec::new();
+    cropped
+        .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+        .map_err(clip_err)?;
+    Ok((out, clamped_w, clamped_h))
+}
+
+/// 扫描 `origin/` 与 `thumbnails/` 下所有未出现在 `referenced` 集合中的孤儿图片文件，返回 `(path, byte_size)`。
+pub fn scan_orphan_image_files(
+    store: &ImageStore,
+    referenced: &HashSet<String>,
+) -> Vec<(PathBuf, u64)> {
+    let mut orphans = Vec::new();
+    let root = store.images_root();
+    for bucket in [ORIGIN_DIR, THUMBNAILS_DIR] {
+        let dir = root.join(bucket);
+        let Ok(shards) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for shard in shards.flatten() {
+            let shard_path = shard.path();
+            if !shard_path.is_dir() {
+                continue;
+            }
+            let Ok(entries) = std::fs::read_dir(&shard_path) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if !referenced.contains(name) {
+                    let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                    orphans.push((path, size));
+                }
+            }
+        }
+    }
+    orphans
 }
 
 #[cfg(test)]
@@ -417,6 +674,49 @@ mod tests {
                 .join("ab")
                 .join(file_name)
         );
+    }
+
+    #[test]
+    fn compress_and_crop_image_roundtrip() {
+        let (_dir, store) = temp_store();
+        // 构造较大尺寸噪点纹理再压缩，确保尺寸缩放与裁剪均可正常运行。
+        let rgba = image::RgbaImage::from_fn(200, 120, |x, y| {
+            image::Rgba([((x * 7) % 255) as u8, ((y * 11) % 255) as u8, 128, 255])
+        });
+        let dyn_img = DynamicImage::ImageRgba8(rgba);
+        let original_png = encode_dynamic_image_best_png(&dyn_img).unwrap();
+
+        let (resized_png, rw, rh) = compress_png_bytes(&original_png, 100).unwrap();
+        assert_eq!(rw, 100);
+        assert_eq!(rh, 60);
+        assert!(!resized_png.is_empty());
+
+        let stored = store
+            .store(&ImagePayload {
+                bytes: original_png,
+                width: 200,
+                height: 120,
+            })
+            .unwrap();
+        let origin = store.origin_path(&stored.file_name);
+
+        let (cropped_png, cw, ch) = crop_image_file_to_png_bytes(&origin, 20, 10, 50, 40).unwrap();
+        assert_eq!((cw, ch), (50, 40));
+        let cropped_decoded =
+            image::load_from_memory_with_format(&cropped_png, ImageFormat::Png).unwrap();
+        assert_eq!(cropped_decoded.dimensions(), (50, 40));
+
+        assert!(crop_image_file_to_png_bytes(&origin, 200, 10, 10, 10).is_err());
+    }
+
+    #[test]
+    fn single_image_file_path_recognizes_single_bitmap_only() {
+        assert_eq!(
+            single_image_file_path(r#"C:\pics\photo.JPG"#),
+            Some(PathBuf::from(r#"C:\pics\photo.JPG"#))
+        );
+        assert!(single_image_file_path("C:\\a.png\nC:\\b.png").is_none());
+        assert!(single_image_file_path(r#"C:\docs\readme.pdf"#).is_none());
     }
 
     /// 极简自清理临时目录（避免引第三方 tempfile 依赖）。

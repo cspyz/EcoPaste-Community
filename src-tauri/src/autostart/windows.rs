@@ -105,8 +105,21 @@ fn cleanup_current_user_run_entry(app_name: &str) -> Result<()> {
 
 fn cleanup_windows_run_entries(app_name: &str) -> Result<()> {
     cleanup_current_user_run_entry(app_name)?;
-    cleanup_system_run_entry(app_name)
-        .map_err(|err| registry_app_error("remove system autostart entry", err))
+    if !system_run_entry_exists(app_name)? {
+        cleanup_startup_approved_entry(windows_registry::LOCAL_MACHINE, app_name);
+        return Ok(());
+    }
+
+    match cleanup_system_run_entry(app_name) {
+        Ok(()) => Ok(()),
+        Err(err) if registry_error_is_access_denied(&err) => {
+            log::warn!(
+                "autostart: HKLM Run entry exists but cannot be removed without elevation: {err}"
+            );
+            Ok(())
+        }
+        Err(err) => Err(registry_app_error("remove system autostart entry", err)),
+    }
 }
 
 fn cleanup_run_entry(

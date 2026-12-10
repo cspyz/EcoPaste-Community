@@ -3,6 +3,7 @@ import type { ChangeEvent, FC } from "react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { updateClipboardItemNote } from "@/commands";
+import { prepareClipboardWindowEditableFocus } from "@/hooks/useClipboardWindowEditableFocus";
 import type { ClipboardItem } from "@/types/clipboard";
 
 interface NoteModalProps {
@@ -71,9 +72,12 @@ const NoteModal: FC<NoteModalProps> = (props) => {
   const handleAfterOpenChange = (open: boolean) => {
     if (!open) return;
 
-    requestAnimationFrame(() => {
-      textAreaRef.current?.focus({ cursor: "end" });
-    });
+    void (async () => {
+      await prepareClipboardWindowEditableFocus();
+      requestAnimationFrame(() => {
+        textAreaRef.current?.focus({ cursor: "end" });
+      });
+    })();
   };
 
   return (

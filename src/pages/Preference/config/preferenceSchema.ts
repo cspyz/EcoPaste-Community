@@ -100,6 +100,66 @@ export const preferenceTabs: PreferenceTab[] = [
             },
           },
           {
+            control: { type: "switch" },
+            id: "capture.ocrAutoIndex",
+            keywords: ["ocr", "text", "search", "index", "image"],
+            path: ["clipboard", "capture", "ocrAutoIndex"],
+            value: (settings) => {
+              return settings.clipboard.capture.ocrAutoIndex;
+            },
+          },
+          {
+            control: { type: "switch" },
+            id: "capture.recordInternalCopy",
+            keywords: [
+              "internal",
+              "copy",
+              "duplicate",
+              "self",
+              "writeback",
+              "loop",
+            ],
+            path: ["clipboard", "capture", "recordInternalCopy"],
+            value: (settings) => {
+              return settings.clipboard.capture.recordInternalCopy;
+            },
+          },
+          {
+            control: { type: "switch" },
+            id: "capture.compressLargeImages",
+            keywords: ["compress", "image", "png", "optimize", "size"],
+            path: ["clipboard", "capture", "compressLargeImages"],
+            value: (settings) => {
+              return settings.clipboard.capture.compressLargeImages;
+            },
+          },
+          {
+            control: { max: 50, min: 1, suffixKey: "mb", type: "number" },
+            disabledWhen: (settings) => {
+              return !settings.clipboard.capture.compressLargeImages;
+            },
+            id: "capture.compressImageThresholdMb",
+            keywords: ["compress", "image", "threshold", "mb"],
+            parentId: "capture.compressLargeImages",
+            path: ["clipboard", "capture", "compressImageThresholdMb"],
+            value: (settings) => {
+              return settings.clipboard.capture.compressImageThresholdMb;
+            },
+          },
+          {
+            control: { max: 4096, min: 640, suffixKey: "px", type: "number" },
+            disabledWhen: (settings) => {
+              return !settings.clipboard.capture.compressLargeImages;
+            },
+            id: "capture.compressImageMaxDimension",
+            keywords: ["compress", "image", "resolution", "max", "px"],
+            parentId: "capture.compressLargeImages",
+            path: ["clipboard", "capture", "compressImageMaxDimension"],
+            value: (settings) => {
+              return settings.clipboard.capture.compressImageMaxDimension;
+            },
+          },
+          {
             control: {
               options: CAPTURE_KIND_OPTIONS,
               type: "sortableTree",
@@ -146,6 +206,15 @@ export const preferenceTabs: PreferenceTab[] = [
             path: ["clipboard", "sensitive", "redactSecrets"],
             value: (settings) => {
               return settings.clipboard.sensitive.redactSecrets;
+            },
+          },
+          {
+            control: { type: "textarea" },
+            id: "sensitive.customPatterns",
+            keywords: ["sensitive", "regex", "pattern", "custom", "redact"],
+            path: ["clipboard", "sensitive", "customPatterns"],
+            value: (settings) => {
+              return settings.clipboard.sensitive.customPatterns;
             },
           },
         ],
@@ -209,6 +278,11 @@ export const preferenceTabs: PreferenceTab[] = [
             control: { type: "action" },
             id: "organizing.customGroups",
             keywords: ["group", "folder", "organize"],
+          },
+          {
+            control: { type: "action" },
+            id: "organizing.autoGroupRules",
+            keywords: ["group", "rule", "auto", "filter", "regex"],
           },
         ],
       },
@@ -334,6 +408,15 @@ export const preferenceTabs: PreferenceTab[] = [
             path: ["clipboard", "feedback", "copySound"],
             value: (settings) => {
               return settings.clipboard.feedback.copySound;
+            },
+          },
+          {
+            control: { type: "switch" },
+            id: "copy.exportUseNoteAsFilename",
+            keywords: ["export", "filename", "note", "save"],
+            path: ["clipboard", "content", "exportUseNoteAsFilename"],
+            value: (settings) => {
+              return settings.clipboard.content.exportUseNoteAsFilename;
             },
           },
         ],
@@ -479,6 +562,19 @@ export const preferenceTabs: PreferenceTab[] = [
               return settings.clipboard.window.selectGroupOnOpen;
             },
           },
+          ...(isWin
+            ? [
+                {
+                  control: { type: "switch" } as const,
+                  id: "window.edgeAutoHide",
+                  keywords: ["edge", "dock", "autohide", "window", "pinned"],
+                  path: ["clipboard", "window", "edgeAutoHide"] as const,
+                  value: (settings: Settings) => {
+                    return settings.clipboard.window.edgeAutoHide;
+                  },
+                },
+              ]
+            : []),
         ],
       },
       {
@@ -589,6 +685,29 @@ export const preferenceTabs: PreferenceTab[] = [
             path: ["clipboard", "content", "showOriginalPreview"],
             value: (settings) => {
               return settings.clipboard.content.showOriginalPreview;
+            },
+          },
+          {
+            control: { type: "switch" },
+            id: "appearance.compactMode",
+            keywords: ["compact", "density", "list", "card"],
+            path: ["appearance", "compactMode"],
+            value: (settings) => {
+              return settings.appearance.compactMode;
+            },
+          },
+          {
+            control: {
+              max: 100,
+              min: 60,
+              suffixKey: "percent",
+              type: "number",
+            },
+            id: "appearance.windowOpacity",
+            keywords: ["opacity", "transparent", "window", "alpha"],
+            path: ["appearance", "windowOpacity"],
+            value: (settings) => {
+              return settings.appearance.windowOpacity;
             },
           },
         ],
@@ -741,6 +860,33 @@ export const preferenceTabs: PreferenceTab[] = [
               return settings.shortcuts.openPreference;
             },
           },
+          {
+            control: { type: "shortcutRecorder" },
+            id: "shortcuts.pastePlainGlobal",
+            keywords: ["shortcut", "hotkey", "paste", "plain"],
+            path: ["shortcuts", "pastePlainGlobal"],
+            value: (settings) => {
+              return settings.shortcuts.pastePlainGlobal;
+            },
+          },
+          {
+            control: { type: "shortcutRecorder" },
+            id: "shortcuts.toggleListen",
+            keywords: ["shortcut", "hotkey", "pause", "listen"],
+            path: ["shortcuts", "toggleListen"],
+            value: (settings) => {
+              return settings.shortcuts.toggleListen;
+            },
+          },
+          {
+            control: { type: "shortcutRecorder" },
+            id: "shortcuts.pasteStackNext",
+            keywords: ["shortcut", "hotkey", "paste stack", "queue"],
+            path: ["shortcuts", "pasteStackNext"],
+            value: (settings) => {
+              return settings.shortcuts.pasteStackNext;
+            },
+          },
           ...(isWin
             ? [
                 {
@@ -786,6 +932,17 @@ export const preferenceTabs: PreferenceTab[] = [
             id: "localData.cleanCache",
             keywords: ["cache", "clean", "storage"],
           },
+          {
+            control: { type: "action" },
+            id: "localData.storageMaintenance",
+            keywords: [
+              "storage",
+              "maintenance",
+              "orphan",
+              "missing",
+              "compress",
+            ],
+          },
         ],
       },
       {
@@ -800,6 +957,55 @@ export const preferenceTabs: PreferenceTab[] = [
             control: { type: "action" },
             id: "backup.importHistory",
             keywords: ["import", "backup", "history"],
+          },
+          {
+            control: { type: "switch" },
+            id: "backup.autoBackupEnabled",
+            keywords: ["backup", "auto", "schedule"],
+            path: ["clipboard", "autoBackup", "enabled"],
+            value: (settings) => {
+              return settings.clipboard.autoBackup.enabled;
+            },
+          },
+          {
+            control: { max: 90, min: 1, suffixKey: "days", type: "number" },
+            disabledWhen: (settings) => {
+              return !settings.clipboard.autoBackup.enabled;
+            },
+            id: "backup.autoBackupIntervalDays",
+            keywords: ["backup", "interval", "days", "auto"],
+            parentId: "backup.autoBackupEnabled",
+            path: ["clipboard", "autoBackup", "intervalDays"],
+            value: (settings) => {
+              return settings.clipboard.autoBackup.intervalDays;
+            },
+          },
+          {
+            control: { max: 50, min: 1, suffixKey: "copies", type: "number" },
+            disabledWhen: (settings) => {
+              return !settings.clipboard.autoBackup.enabled;
+            },
+            id: "backup.autoBackupMaxKeep",
+            keywords: ["backup", "keep", "retention", "auto"],
+            parentId: "backup.autoBackupEnabled",
+            path: ["clipboard", "autoBackup", "maxKeep"],
+            value: (settings) => {
+              return settings.clipboard.autoBackup.maxKeep;
+            },
+          },
+          {
+            control: { type: "action" },
+            disabledWhen: (settings) => {
+              return !settings.clipboard.autoBackup.enabled;
+            },
+            id: "backup.autoBackupDir",
+            keywords: ["backup", "directory", "folder", "auto"],
+            parentId: "backup.autoBackupEnabled",
+          },
+          {
+            control: { type: "action" },
+            id: "backup.runAutoBackupNow",
+            keywords: ["backup", "now", "run", "auto"],
           },
         ],
       },

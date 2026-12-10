@@ -20,6 +20,48 @@ pub fn contains_secret(text: &str) -> bool {
         || has_labeled_secret(value)
 }
 
+/// 在内置规则基础上追加用户自定义敏感词 / 正则（`/pattern/` 视为正则，其余按大小写不敏感子串匹配）。
+pub fn contains_secret_with_custom(text: &str, custom_patterns: &[String]) -> bool {
+    let value = text.trim();
+    if value.is_empty() {
+        return false;
+    }
+
+    contains_secret(value) || matches_custom_patterns(value, custom_patterns)
+}
+
+fn matches_custom_patterns(value: &str, custom_patterns: &[String]) -> bool {
+    if custom_patterns.is_empty() {
+        return false;
+    }
+
+    let mut lowered_value: Option<String> = None;
+    for raw in custom_patterns {
+        let pattern = raw.trim();
+        if pattern.is_empty() {
+            continue;
+        }
+        if pattern.len() >= 2 && pattern.starts_with('/') && pattern.ends_with('/') {
+            let expr = &pattern[1..pattern.len() - 1];
+            if expr.is_empty() {
+                continue;
+            }
+            if let Ok(re) = Regex::new(expr) {
+                if re.is_match(value) {
+                    return true;
+                }
+            }
+            continue;
+        }
+        let haystack = lowered_value.get_or_insert_with(|| value.to_lowercase());
+        if haystack.contains(&pattern.to_lowercase()) {
+            return true;
+        }
+    }
+
+    false
+}
+
 /// 识别 PEM/OpenSSH 私钥块，避免保存整段私钥。
 fn has_private_key_block(text: &str) -> bool {
     static PRIVATE_KEY_RE: OnceLock<Regex> = OnceLock::new();
@@ -162,6 +204,27 @@ mod tests {
         assert!(!contains_secret("https://example.com/path/to/resource"));
         assert!(!contains_secret(
             "AKIA is just a word without enough characters"
+        ));
+    }
+
+    #[test]
+    fn custom_patterns_match_literal_case_insensitively_and_regex() {
+        let patterns = vec![
+            "InternalSecret".to_string(),
+            r"/^EMP-\d{4}-[A-Z]{2}$/".to_string(),
+            "/[invalid/".to_string(),
+            "   ".to_string(),
+        ];
+
+        assert!(super::contains_secret_with_custom(
+            "please keep internalsecret safe",
+            &patterns
+        ));
+        assert!(super::contains_secret_with_custom("EMP-1024-XY", &patterns));
+        assert!(!super::contains_secret_with_custom("EMP-12-XY", &patterns));
+        assert!(!super::contains_secret_with_custom(
+            "normal clipboard text",
+            &patterns
         ));
     }
 }

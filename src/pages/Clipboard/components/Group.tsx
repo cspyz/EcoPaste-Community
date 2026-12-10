@@ -13,8 +13,10 @@ import { useSnapshot } from "valtio";
 import {
   createClipboardGroup,
   deleteClipboardGroup,
+  exportClipboardGroupTextsToFile,
   listClipboardGroups,
   openPreferenceWithHighlight,
+  saveClipboardGroupToLocal,
   updateClipboardGroup,
 } from "@/commands";
 import ClipboardGroupIcon from "@/components/ClipboardGroupIcon";
@@ -25,20 +27,31 @@ import Tooltip from "@/components/Tooltip";
 import { TAURI_EVENT } from "@/constants/events";
 import { useKeyboardEvent } from "@/hooks/useKeyboardEvent";
 import { useTauriListen } from "@/hooks/useTauriListen";
-import { clipboardViewState } from "@/stores/clipboardView";
+import { clipboardDragState } from "@/stores/clipboardDrag";
+import {
+  clipboardViewState,
+  UNGROUPED_FILTER_ID,
+} from "@/stores/clipboardView";
 import type {
   ClipboardCategory,
   ClipboardGroupIcon as ClipboardGroupIconValue,
   ClipboardGroupInput,
   ClipboardGroupRecord,
   ClipboardRange,
+  TextExportFormat,
 } from "@/types/clipboard";
 import { cn } from "@/utils/cn";
-import { getModalApi } from "@/utils/feedback";
+import { getMessageApi, getModalApi } from "@/utils/feedback";
 
 type GroupModalMode = "create" | "edit";
 type MoreMenuAction = "manageGroups" | "newGroup";
-type GroupMenuAction = "delete" | "edit" | "hide";
+type GroupMenuAction =
+  | "delete"
+  | "edit"
+  | "exportTextsMd"
+  | "exportTextsTxt"
+  | "hide"
+  | "saveToLocal";
 type MoreMenuGroupKey = `group:${string}`;
 
 interface RangeGroupOption {
@@ -54,6 +67,7 @@ interface CategoryGroupOption {
 }
 
 interface OverflowGroupMenuLabelProps {
+  dropHovered?: boolean;
   menuItems: DropdownMenuItems;
   onContext: (record: ClipboardGroupRecord) => void;
   onMenuClick: (info: { key: string }) => void;
@@ -86,7 +100,10 @@ const CATEGORY_GROUP_OPTIONS: CategoryGroupOption[] = [
 const GROUP_MENU_ACTION = {
   DELETE: "delete",
   EDIT: "edit",
+  EXPORT_TEXTS_MD: "exportTextsMd",
+  EXPORT_TEXTS_TXT: "exportTextsTxt",
   HIDE: "hide",
+  SAVE_TO_LOCAL: "saveToLocal",
 } as const satisfies Record<string, GroupMenuAction>;
 
 const MORE_MENU_ACTION = {
@@ -108,11 +125,15 @@ const GROUP_SEPARATOR_MARGIN = 4;
  */
 const Group: FC = () => {
   const { t } = useTranslation(["clipboard", "common"]);
-  const { category, groupId, range } = useSnapshot(clipboardViewState);
+  const { category, groupId, range, viewMode } =
+    useSnapshot(clipboardViewState);
+  const drag = useSnapshot(clipboardDragState);
 
   const [customGroups, setCustomGroups] = useState<ClipboardGroupRecord[]>([]);
   const [modalOpen, setModalOpen] = useState(false);
   const [modalMode, setModalMode] = useState<GroupModalMode>("create");
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [openedMoreByDrag, setOpenedMoreByDrag] = useState(false);
   const [visibleCustomGroupCount, setVisibleCustomGroupCount] = useState(
     Number.POSITIVE_INFINITY,
   );
@@ -123,7 +144,11 @@ const Group: FC = () => {
   const customGroupAnchorRef = useRef<HTMLSpanElement>(null);
   const contextGroupRef = useRef<ClipboardGroupRecord | null>(null);
   const deleteGroupRef = useRef<ClipboardGroupRecord | null>(null);
+  const savingGroupRef = useRef(false);
+  const moreHoverTimerRef = useRef<number | null>(null);
+  const refreshTimerRef = useRef<number | null>(null);
 
+  const hasCustomGroups = customGroups.length > 0;
   const visibleCustomGroups = customGroups.filter((record) => {
     return !record.isHidden;
   });
@@ -169,9 +194,30 @@ const Group: FC = () => {
 
   useTauriListen(TAURI_EVENT.CLIPBOARD_GROUPS_UPDATED, handleGroupsUpdated);
 
+  useTauriListen(TAURI_EVENT.CLIPBOARD_UPDATED, () => {
+    if (refreshTimerRef.current !== null) {
+      window.clearTimeout(refreshTimerRef.current);
+    }
+
+    refreshTimerRef.current = window.setTimeout(() => {
+      refreshTimerRef.current = null;
+      void loadGroups();
+    }, 120);
+  });
+
+  useEffect(() => {
+    return () => {
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = null;
+      }
+    };
+  }, []);
+
   /**
-   * 容器尺寸变化时重新测量溢出状态。
+   * 容器尺寸变化或首次新增/删空自定义分组（影响「未分组」按钮显隐）时重新测量溢出状态。
    */
+  // biome-ignore lint/correctness/useExhaustiveDependencies: hasCustomGroups 变化会增减「未分组」按钮从而改变自定义分组可用宽度
   useEffect(() => {
     const toolbar = toolbarRef.current;
     const customAnchor = customGroupAnchorRef.current;
@@ -193,7 +239,49 @@ const Group: FC = () => {
     return () => {
       observer.disconnect();
     };
-  }, [visibleCustomGroups.length]);
+  }, [hasCustomGroups, visibleCustomGroups.length]);
+
+  useEffect(() => {
+    if (moreHoverTimerRef.current !== null) {
+      window.clearTimeout(moreHoverTimerRef.current);
+      moreHoverTimerRef.current = null;
+    }
+
+    if (!drag.active) {
+      if (openedMoreByDrag) {
+        setMoreMenuOpen(false);
+        setOpenedMoreByDrag(false);
+      }
+      return;
+    }
+
+    if (
+      !drag.hoveredMoreTrigger ||
+      moreMenuOpen ||
+      overflowCustomGroups.length === 0
+    ) {
+      return;
+    }
+
+    moreHoverTimerRef.current = window.setTimeout(() => {
+      moreHoverTimerRef.current = null;
+      setMoreMenuOpen(true);
+      setOpenedMoreByDrag(true);
+    }, 250);
+
+    return () => {
+      if (moreHoverTimerRef.current !== null) {
+        window.clearTimeout(moreHoverTimerRef.current);
+        moreHoverTimerRef.current = null;
+      }
+    };
+  }, [
+    drag.active,
+    drag.hoveredMoreTrigger,
+    moreMenuOpen,
+    openedMoreByDrag,
+    overflowCustomGroups.length,
+  ]);
 
   /**
    * 切换范围；范围必须始终保留一个选中项。
@@ -364,6 +452,58 @@ const Group: FC = () => {
   };
 
   /**
+   * 将指定分组内的图片和文件记录导出到用户选择的本地目录。
+   */
+  const exportGroupToLocal = async (record: ClipboardGroupRecord) => {
+    if (savingGroupRef.current) return;
+
+    savingGroupRef.current = true;
+
+    try {
+      await saveClipboardGroupToLocal(record.id);
+    } catch {
+      // 错误提示与日志已由 commands 层统一处理，此处吞掉以免产生未捕获 Promise 异常。
+    } finally {
+      savingGroupRef.current = false;
+    }
+  };
+
+  /**
+   * 将指定分组内的文本条目批量导出为 Markdown 或纯文本汇总文件。
+   */
+  const exportGroupTexts = async (
+    record: ClipboardGroupRecord,
+    format: TextExportFormat,
+  ) => {
+    if (savingGroupRef.current) return;
+
+    savingGroupRef.current = true;
+
+    try {
+      const summary = await exportClipboardGroupTextsToFile(
+        format,
+        record.id,
+        record.name,
+      );
+      if (!summary) return;
+      if (summary.exportedCount === 0) {
+        getMessageApi().info(t("clipboard:groups.exportTextsEmpty"));
+        return;
+      }
+
+      getMessageApi().success(
+        t("clipboard:groups.exportTextsSuccess", {
+          count: summary.exportedCount,
+        }),
+      );
+    } catch {
+      // 错误提示与日志已由 commands 层统一处理，此处吞掉以免产生未捕获 Promise 异常。
+    } finally {
+      savingGroupRef.current = false;
+    }
+  };
+
+  /**
    * 执行自定义分组右键菜单动作。
    */
   const handleGroupMenuClick = (info: { key: string }) => {
@@ -387,9 +527,31 @@ const Group: FC = () => {
       return;
     }
 
+    if (action === GROUP_MENU_ACTION.SAVE_TO_LOCAL) {
+      void exportGroupToLocal(record);
+      return;
+    }
+
+    if (action === GROUP_MENU_ACTION.EXPORT_TEXTS_MD) {
+      void exportGroupTexts(record, "markdown");
+      return;
+    }
+
+    if (action === GROUP_MENU_ACTION.EXPORT_TEXTS_TXT) {
+      void exportGroupTexts(record, "plainText");
+      return;
+    }
+
     if (action === GROUP_MENU_ACTION.DELETE) {
       requestDeleteGroup(record);
     }
+  };
+
+  /**
+   * 切换列表 / 双列瀑布视图。
+   */
+  const handleToggleViewMode = () => {
+    clipboardViewState.viewMode = viewMode === "grid" ? "list" : "grid";
   };
 
   /**
@@ -409,14 +571,23 @@ const Group: FC = () => {
   /**
    * 执行更多菜单动作：新增 / 管理分组，或切换到溢出的自定义分组。
    */
+  const handleMoreMenuOpenChange = (nextOpen: boolean) => {
+    setMoreMenuOpen(nextOpen);
+    if (!nextOpen) {
+      setOpenedMoreByDrag(false);
+    }
+  };
+
   const handleMoreMenuClick = async (info: { key: string }) => {
     const action = parseMoreMenuAction(info.key);
     if (action === MORE_MENU_ACTION.NEW_GROUP) {
+      setMoreMenuOpen(false);
       handleCreateGroupAction();
       return;
     }
 
     if (action === MORE_MENU_ACTION.MANAGE_GROUPS) {
+      setMoreMenuOpen(false);
       await openGroupPreference();
       return;
     }
@@ -424,6 +595,7 @@ const Group: FC = () => {
     const id = parseMoreMenuGroupId(info.key);
     if (!id) return;
 
+    setMoreMenuOpen(false);
     toggleCustomGroup(id);
   };
 
@@ -480,6 +652,7 @@ const Group: FC = () => {
     groupMenuItems,
     handleGroupMenuClick,
     handleOverflowGroupContext,
+    drag.active ? drag.hoveredGroupId : null,
     t,
   );
   const moreMenuSelectedKeys = groupId ? [buildMoreMenuGroupKey(groupId)] : [];
@@ -492,6 +665,7 @@ const Group: FC = () => {
    */
   const renderMoreButton = () => {
     if (overflowCustomGroups.length === 0) return null;
+    const moreDropActive = drag.active && drag.hoveredMoreTrigger;
 
     return (
       <Dropdown
@@ -500,15 +674,20 @@ const Group: FC = () => {
           onClick: handleMoreMenuClick,
           selectedKeys: moreMenuSelectedKeys,
         }}
-        tooltip={t("clipboard:groups.more")}
+        onOpenChange={handleMoreMenuOpenChange}
+        open={moreMenuOpen}
+        tooltip={drag.active ? false : t("clipboard:groups.more")}
         trigger={["click"]}
       >
         <button
           className={cn(GROUP_BUTTON_BASE_CLASS, {
+            "bg-ant-blue-1 text-ant-primary":
+              moreDropActive && !moreButtonSelected,
             "bg-ant-primary text-ant-light-solid": moreButtonSelected,
             "text-ant-secondary hover:bg-ant-fill-tertiary":
-              !moreButtonSelected,
+              !moreButtonSelected && !moreDropActive,
           })}
+          data-group-more-trigger="true"
           type="button"
         >
           <KeyHint hintKey="N" onKeyPress={handleCreateGroupAction}>
@@ -627,55 +806,140 @@ const Group: FC = () => {
 
   return (
     <>
-      <div
-        className="flex items-center gap-1 overflow-hidden px-3 pb-2"
-        data-tauri-drag-region
-        ref={toolbarRef}
-      >
-        {RANGE_GROUP_OPTIONS.map(renderRangeButton)}
-        <GroupSeparator />
-        {CATEGORY_GROUP_OPTIONS.map(renderCategoryButton)}
-        <GroupSeparator separatorRef={customGroupAnchorRef} />
+      <div className="flex items-center gap-1 px-3 pb-2" data-tauri-drag-region>
+        <div
+          className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden"
+          data-tauri-drag-region
+          ref={toolbarRef}
+        >
+          {RANGE_GROUP_OPTIONS.map(renderRangeButton)}
+          <GroupSeparator />
+          {CATEGORY_GROUP_OPTIONS.map(renderCategoryButton)}
+          {hasCustomGroups ? (
+            <Tooltip
+              title={drag.active ? false : t("clipboard:groups.ungrouped")}
+            >
+              <button
+                aria-label={t("clipboard:groups.ungrouped")}
+                className={cn(GROUP_ICON_BUTTON_CLASS, {
+                  "bg-ant-primary text-ant-light-solid":
+                    groupId === UNGROUPED_FILTER_ID &&
+                    !(
+                      drag.active && drag.hoveredGroupId === UNGROUPED_FILTER_ID
+                    ),
+                  "border border-ant-primary border-dashed bg-ant-blue-1 text-ant-primary":
+                    drag.active &&
+                    drag.hoveredGroupId !== UNGROUPED_FILTER_ID &&
+                    groupId !== UNGROUPED_FILTER_ID,
+                  "scale-110 bg-ant-primary text-ant-light-solid shadow-sm":
+                    drag.active && drag.hoveredGroupId === UNGROUPED_FILTER_ID,
+                  "text-ant-secondary hover:bg-ant-fill-tertiary":
+                    groupId !== UNGROUPED_FILTER_ID && !drag.active,
+                })}
+                data-group-drop-id={UNGROUPED_FILTER_ID}
+                data-group-drop-name={t("clipboard:groups.ungrouped")}
+                data-group-id={UNGROUPED_FILTER_ID}
+                onClick={handleGroupClick}
+                type="button"
+              >
+                <ClipboardGroupIcon
+                  icon="i-lucide:inbox"
+                  selected={
+                    groupId === UNGROUPED_FILTER_ID ||
+                    (drag.active && drag.hoveredGroupId === UNGROUPED_FILTER_ID)
+                  }
+                />
+              </button>
+            </Tooltip>
+          ) : null}
+          <GroupSeparator separatorRef={customGroupAnchorRef} />
 
-        {inlineCustomGroups.length > 0 && (
-          <div className="flex min-w-0 shrink-0 items-center gap-1 overflow-hidden">
-            {inlineCustomGroups.map((record) => {
-              const selected = groupId === record.id;
+          {inlineCustomGroups.length > 0 && (
+            <div className="flex min-w-0 shrink-0 items-center gap-1 overflow-hidden">
+              {inlineCustomGroups.map((record) => {
+                const selected = groupId === record.id;
+                const isDropTarget = drag.active;
+                const isDropHovered =
+                  drag.active && drag.hoveredGroupId === record.id;
 
-              return (
-                <Dropdown
-                  key={record.id}
-                  menu={{
-                    items: groupMenuItems,
-                    onClick: handleGroupMenuClick,
-                  }}
-                  tooltip={record.name}
-                  trigger={["contextMenu"]}
-                >
-                  <button
-                    className={cn(GROUP_ICON_BUTTON_CLASS, {
-                      "bg-ant-primary text-ant-light-solid": selected,
-                      "text-ant-secondary hover:bg-ant-fill-tertiary":
-                        !selected,
-                    })}
-                    data-group-id={record.id}
-                    onClick={handleGroupClick}
-                    onContextMenu={handleCustomGroupContextMenu}
-                    type="button"
+                return (
+                  <Dropdown
+                    key={record.id}
+                    menu={{
+                      items: groupMenuItems,
+                      onClick: handleGroupMenuClick,
+                    }}
+                    tooltip={
+                      drag.active
+                        ? false
+                        : `${record.name} (${record.itemCount})`
+                    }
+                    trigger={["contextMenu"]}
                   >
-                    <ClipboardGroupIcon
-                      icon={record.icon}
-                      selected={selected}
-                    />
-                  </button>
-                </Dropdown>
-              );
-            })}
-          </div>
-        )}
+                    <button
+                      className={cn(GROUP_ICON_BUTTON_CLASS, {
+                        "bg-ant-primary text-ant-light-solid":
+                          selected && !isDropHovered,
+                        "border border-ant-primary border-dashed bg-ant-blue-1 text-ant-primary":
+                          isDropTarget && !isDropHovered && !selected,
+                        "scale-110 bg-ant-primary text-ant-light-solid shadow-sm":
+                          isDropHovered,
+                        "text-ant-secondary hover:bg-ant-fill-tertiary":
+                          !selected && !isDropTarget,
+                      })}
+                      data-group-drop-id={record.id}
+                      data-group-drop-name={record.name}
+                      data-group-id={record.id}
+                      onClick={handleGroupClick}
+                      onContextMenu={handleCustomGroupContextMenu}
+                      type="button"
+                    >
+                      <ClipboardGroupIcon
+                        icon={record.icon}
+                        selected={selected || isDropHovered}
+                      />
+                    </button>
+                  </Dropdown>
+                );
+              })}
+            </div>
+          )}
 
-        {renderMoreButton()}
-        {renderCreateButton()}
+          {renderMoreButton()}
+          {renderCreateButton()}
+        </div>
+
+        <Tooltip
+          title={t(
+            viewMode === "grid"
+              ? "clipboard:groups.switchToListView"
+              : "clipboard:groups.switchToGridView",
+          )}
+        >
+          <button
+            aria-label={t(
+              viewMode === "grid"
+                ? "clipboard:groups.switchToListView"
+                : "clipboard:groups.switchToGridView",
+            )}
+            className={cn(
+              GROUP_BUTTON_BASE_CLASS,
+              viewMode === "grid"
+                ? "bg-ant-primary text-ant-light-solid"
+                : "text-ant-secondary hover:bg-ant-fill-tertiary",
+            )}
+            onClick={handleToggleViewMode}
+            type="button"
+          >
+            <i
+              aria-hidden
+              className={cn("text-sm!", {
+                "i-lucide:layout-grid": viewMode !== "grid",
+                "i-lucide:list": viewMode === "grid",
+              })}
+            />
+          </button>
+        </Tooltip>
       </div>
 
       <ClipboardGroupModal
@@ -708,7 +972,13 @@ const GroupSeparator: FC<GroupSeparatorProps> = (props) => {
  * 溢出菜单里的分组行：左键选择分组，右键打开同一套分组管理菜单。
  */
 const OverflowGroupMenuLabel: FC<OverflowGroupMenuLabelProps> = (props) => {
-  const { menuItems, onContext, onMenuClick, record } = props;
+  const {
+    dropHovered = false,
+    menuItems,
+    onContext,
+    onMenuClick,
+    record,
+  } = props;
 
   const handleContextMenu = () => {
     onContext(record);
@@ -723,13 +993,23 @@ const OverflowGroupMenuLabel: FC<OverflowGroupMenuLabelProps> = (props) => {
       trigger={["contextMenu"]}
     >
       <span
-        className="flex min-w-28 items-center gap-2"
+        className={cn(
+          "flex min-w-32 items-center gap-2 rounded-1 px-1 py-0.5",
+          {
+            "bg-ant-blue-1 text-ant-primary": dropHovered,
+          },
+        )}
+        data-group-drop-id={record.id}
+        data-group-drop-name={record.name}
         onContextMenu={handleContextMenu}
         role="menuitem"
         tabIndex={-1}
       >
         <ClipboardGroupIcon icon={record.icon} inheritColor />
-        <span>{record.name}</span>
+        <span className="flex-1 truncate">{record.name}</span>
+        <span className="text-ant-tertiary text-xs tabular-nums">
+          {record.itemCount}
+        </span>
       </span>
     </Dropdown>
   );
@@ -822,6 +1102,21 @@ function buildGroupActionMenuItems(
       key: GROUP_MENU_ACTION.HIDE,
       label: t("clipboard:groups.hide"),
     },
+    {
+      icon: "i-lucide:download",
+      key: GROUP_MENU_ACTION.SAVE_TO_LOCAL,
+      label: t("clipboard:groups.saveToLocal"),
+    },
+    {
+      icon: "i-lucide:file-text",
+      key: GROUP_MENU_ACTION.EXPORT_TEXTS_MD,
+      label: t("clipboard:groups.exportTextsMd"),
+    },
+    {
+      icon: "i-lucide:file-code",
+      key: GROUP_MENU_ACTION.EXPORT_TEXTS_TXT,
+      label: t("clipboard:groups.exportTextsTxt"),
+    },
     { type: "divider" },
     {
       danger: true,
@@ -855,6 +1150,7 @@ function buildMoreMenuItems(
   groupMenuItems: DropdownMenuItems,
   onGroupMenuClick: (info: { key: string }) => void,
   onGroupContext: (record: ClipboardGroupRecord) => void,
+  hoveredGroupId: string | null,
   t: TFunction<["clipboard", "common"]>,
 ): DropdownMenuItems {
   const groupItems = groups.map((record) => {
@@ -862,6 +1158,7 @@ function buildMoreMenuItems(
       key: buildMoreMenuGroupKey(record.id),
       label: (
         <OverflowGroupMenuLabel
+          dropHovered={hoveredGroupId === record.id}
           menuItems={groupMenuItems}
           onContext={onGroupContext}
           onMenuClick={onGroupMenuClick}
@@ -1004,6 +1301,13 @@ function shouldUseNativeHorizontalNavigation(event: KeyboardEvent) {
 function ensureSelectedGroupStillExists(groups: ClipboardGroupRecord[]) {
   const selectedGroupId = clipboardViewState.groupId;
   if (!selectedGroupId) return;
+
+  if (selectedGroupId === UNGROUPED_FILTER_ID) {
+    if (groups.length === 0) {
+      clipboardViewState.groupId = null;
+    }
+    return;
+  }
 
   const exists = groups.some((record) => {
     return record.id === selectedGroupId;

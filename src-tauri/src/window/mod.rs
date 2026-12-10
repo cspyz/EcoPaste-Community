@@ -1,3 +1,4 @@
+pub mod edge_hide;
 pub mod lifecycle;
 pub(super) mod position;
 pub mod preview;
@@ -23,8 +24,24 @@ use crate::settings::{SettingsStore, WindowPosition};
 pub const CLIPBOARD_WINDOW_LABEL: &str = "clipboard";
 pub const PREFERENCE_WINDOW_LABEL: &str = "preference";
 pub const CLIPBOARD_PREVIEW_WINDOW_LABEL: &str = "clipboard-preview";
+pub const IMAGE_VIEWER_WINDOW_LABEL: &str = "image-viewer";
 pub const ONBOARDING_WINDOW_LABEL: &str = "onboarding";
 pub const UPDATE_WINDOW_LABEL: &str = "update";
+
+/// 图片查看器显示/切换事件。
+const IMAGE_VIEWER_SHOW_EVENT: &str = "image-viewer://show";
+
+static IMAGE_VIEWER_ITEM_ID: LazyLock<Mutex<Option<String>>> = LazyLock::new(|| Mutex::new(None));
+static IMAGE_VIEWER_QUERY: LazyLock<Mutex<Option<crate::db::models::ClipboardItemQuery>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ImageViewerShowPayload {
+    item_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    query: Option<crate::db::models::ClipboardItemQuery>,
+}
 
 /// 偏好页定位高亮事件。前端收到后切到目标设置项所在分类并滚动高亮。
 const PREFERENCE_HIGHLIGHT_EVENT: &str = "preference://highlight-setting";
@@ -48,10 +65,17 @@ struct PreferenceHighlightPayload {
 static CLIPBOARD_WINDOW_PINNED: AtomicBool = AtomicBool::new(false);
 /// 剪贴板窗口自动隐藏的临时暂停状态，用于系统文件选择等会短暂转移焦点的原生交互。
 static CLIPBOARD_WINDOW_AUTO_HIDE_SUSPENDED: AtomicBool = AtomicBool::new(false);
+/// 图片查看器当前是否处于极简贴图模式（无边框置顶浮窗）；贴图期跳过状态持久化以免覆盖正常查看器尺寸。
+static IMAGE_VIEWER_PIN_MODE: AtomicBool = AtomicBool::new(false);
 
 /// 返回用户是否显式固定剪贴板窗口；复制后隐藏等路径仍需读取这个用户态开关。
 pub fn is_clipboard_window_pinned() -> bool {
     CLIPBOARD_WINDOW_PINNED.load(Ordering::Relaxed)
+}
+
+/// 返回图片查看器当前是否处于极简贴图模式。
+pub fn is_image_viewer_pin_mode() -> bool {
+    IMAGE_VIEWER_PIN_MODE.load(Ordering::Relaxed)
 }
 
 /// 判断剪贴板窗口当前是否允许因失焦或外部点击自动隐藏。
@@ -60,9 +84,88 @@ pub fn should_auto_hide_clipboard_window() -> bool {
         && !CLIPBOARD_WINDOW_AUTO_HIDE_SUSPENDED.load(Ordering::Relaxed)
 }
 
-/// 设置用户控制的剪贴板窗口固定态。
-pub fn set_clipboard_window_pinned(pinned: bool) {
+/// 设置用户控制的剪贴板窗口固定态，并按当前状态同步全局键盘钩子。
+pub fn set_clipboard_window_pinned(app_handle: &AppHandle, pinned: bool) {
     CLIPBOARD_WINDOW_PINNED.store(pinned, Ordering::Relaxed);
+
+    #[cfg(target_os = "windows")]
+    windows::sync_clipboard_navigation_keys(app_handle);
+    #[cfg(not(target_os = "windows"))]
+    let _ = app_handle;
+}
+
+/// 调整窗口透明度（Windows 下生效，`percent` 取值 20..=100）。
+pub fn apply_window_opacity(app_handle: &AppHandle, label: &str, percent: u8) -> Result<()> {
+    #[cfg(target_os = "windows")]
+    return windows::set_window_opacity(app_handle, label, percent);
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app_handle, label, percent);
+        Ok(())
+    }
+}
+
+static IMAGE_VIEWER_PIN_MODE_PREV_ON_TOP: AtomicBool = AtomicBool::new(false);
+
+/// 切换图片查看器「极简贴图模式」（无边框置顶浮窗、可收缩至更小尺寸）。
+pub fn set_image_viewer_pin_mode(app_handle: &AppHandle, pin_mode: bool) -> Result<()> {
+    let window = get_window(app_handle, IMAGE_VIEWER_WINDOW_LABEL)?;
+    let was_pin = IMAGE_VIEWER_PIN_MODE.swap(pin_mode, Ordering::AcqRel);
+
+    if pin_mode {
+        if !was_pin {
+            let prev_on_top = window.is_always_on_top().unwrap_or(false);
+            IMAGE_VIEWER_PIN_MODE_PREV_ON_TOP.store(prev_on_top, Ordering::Relaxed);
+        }
+        window
+            .set_min_size(Some(tauri::LogicalSize::new(200.0, 160.0)))
+            .map_err(|err| anyhow::anyhow!("set image viewer min size for pin mode: {err}"))?;
+        window
+            .set_decorations(false)
+            .map_err(|err| anyhow::anyhow!("disable image viewer decorations: {err}"))?;
+        window
+            .set_always_on_top(true)
+            .map_err(|err| anyhow::anyhow!("set image viewer always_on_top: {err}"))?;
+        let _ = window.set_skip_taskbar(true);
+    } else {
+        window
+            .set_decorations(true)
+            .map_err(|err| anyhow::anyhow!("enable image viewer decorations: {err}"))?;
+        window
+            .set_min_size(Some(tauri::LogicalSize::new(560.0, 440.0)))
+            .map_err(|err| anyhow::anyhow!("restore image viewer min size: {err}"))?;
+        let restore_on_top = IMAGE_VIEWER_PIN_MODE_PREV_ON_TOP.load(Ordering::Relaxed);
+        window
+            .set_always_on_top(restore_on_top)
+            .map_err(|err| anyhow::anyhow!("restore image viewer always_on_top: {err}"))?;
+        let _ = window.set_skip_taskbar(false);
+    }
+
+    Ok(())
+}
+
+/// 切换图片查看器窗口的置顶状态。
+pub fn set_image_viewer_always_on_top(app_handle: &AppHandle, always_on_top: bool) -> Result<()> {
+    if !is_image_viewer_pin_mode() {
+        IMAGE_VIEWER_PIN_MODE_PREV_ON_TOP.store(always_on_top, Ordering::Relaxed);
+    }
+    let window = get_window(app_handle, IMAGE_VIEWER_WINDOW_LABEL)?;
+    window
+        .set_always_on_top(always_on_top)
+        .map_err(|err| anyhow::anyhow!("set image viewer always_on_top: {err}"))?;
+    Ok(())
+}
+
+/// 将剪贴板主窗口尺寸重置为默认大小（360×600），并解除贴边状态。
+pub fn reset_clipboard_window_size(app_handle: &AppHandle) -> Result<()> {
+    edge_hide::ensure_restored(app_handle);
+    let window = get_window(app_handle, CLIPBOARD_WINDOW_LABEL)?;
+    window
+        .set_size(tauri::LogicalSize::new(360.0, 600.0))
+        .map_err(|err| anyhow::anyhow!("reset clipboard window size: {err}"))?;
+    state::save_window_state(app_handle, CLIPBOARD_WINDOW_LABEL)?;
+    Ok(())
 }
 
 /// 临时暂停剪贴板窗口自动隐藏，不改变用户控制的固定态。
@@ -158,6 +261,10 @@ fn delays_clipboard_visibility_event(label: &str) -> bool {
 }
 
 pub fn hide_window(app_handle: &AppHandle, label: &str) -> Result<()> {
+    if label == CLIPBOARD_WINDOW_LABEL {
+        edge_hide::ensure_restored(app_handle);
+    }
+
     // 隐藏前保存任意窗口的实时几何：移动与缩放都在这里落盘，下次显示/启动可恢复。
     if let Err(err) = state::save_window_state(app_handle, label) {
         log::warn!("save window state on hide failed for {label}: {err}");
@@ -165,6 +272,8 @@ pub fn hide_window(app_handle: &AppHandle, label: &str) -> Result<()> {
 
     if label == CLIPBOARD_WINDOW_LABEL {
         preview::suppress_for_clipboard_hide(app_handle);
+    } else if label == IMAGE_VIEWER_WINDOW_LABEL && is_image_viewer_pin_mode() {
+        let _ = set_image_viewer_pin_mode(app_handle, false);
     }
 
     #[cfg(target_os = "macos")]
@@ -213,7 +322,9 @@ fn apply_clipboard_window_layout(app_handle: &AppHandle) -> Result<()> {
     };
     let snap = store.snapshot();
     let position = snap.clipboard.window.position;
+    let opacity = snap.appearance.window_opacity;
 
+    let _ = apply_window_opacity(app_handle, CLIPBOARD_WINDOW_LABEL, opacity);
     let _ = state::restore_window_state(app_handle, CLIPBOARD_WINDOW_LABEL)?;
 
     if matches!(position, WindowPosition::Remember) {
@@ -227,6 +338,7 @@ fn apply_clipboard_window_layout(app_handle: &AppHandle) -> Result<()> {
 /// 保存当前所有窗口的几何信息。供应用退出（`RunEvent::ExitRequested`）时调用，
 /// 覆盖「调整大小后不关窗直接退出」这一隐藏/关闭都漏掉的场景。
 pub fn save_all_window_states(app_handle: &AppHandle) {
+    edge_hide::ensure_restored(app_handle);
     for label in app_handle.webview_windows().into_keys() {
         if let Err(err) = state::save_window_state(app_handle, &label) {
             log::warn!("save window state on exit failed for {label}: {err}");
@@ -253,11 +365,17 @@ pub fn intercept_close_request(window: &Window) -> bool {
         );
     }
 
+    if window.label() == IMAGE_VIEWER_WINDOW_LABEL && is_image_viewer_pin_mode() {
+        let _ = set_image_viewer_pin_mode(window.app_handle(), false);
+    }
+
     if let Err(err) = window.hide() {
         log::error!("hide window on close failed: {err:?}");
     } else {
         emit_visibility(window.app_handle(), window.label(), false);
         lifecycle::on_hidden(window.app_handle(), window.label(), "close");
+        #[cfg(target_os = "windows")]
+        windows::sync_clipboard_navigation_keys(window.app_handle());
     }
     true
 }
@@ -366,6 +484,110 @@ pub fn build_onboarding_window(app_handle: &AppHandle) -> Result<()> {
     .map_err(|err| anyhow::anyhow!("build onboarding window: {err}"))?;
 
     Ok(())
+}
+
+/// 按需创建独立图片查看器窗口，支持缩放/旋转/OCR/导出等交互操作。
+pub fn build_image_viewer_window(app_handle: &AppHandle) -> Result<()> {
+    if app_handle
+        .get_webview_window(IMAGE_VIEWER_WINDOW_LABEL)
+        .is_some()
+    {
+        return Ok(());
+    }
+
+    let builder = WebviewWindowBuilder::new(
+        app_handle,
+        IMAGE_VIEWER_WINDOW_LABEL,
+        WebviewUrl::App("index.html/#/image-viewer".into()),
+    )
+    .title("EcoPaste Image Viewer")
+    .inner_size(920.0, 680.0)
+    .min_inner_size(560.0, 440.0)
+    .center()
+    .resizable(true)
+    .maximizable(true)
+    .skip_taskbar(false)
+    .accept_first_mouse(true)
+    .disable_drag_drop_handler()
+    .decorations(true)
+    .transparent(false)
+    .visible(false);
+
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true);
+
+    builder
+        .build()
+        .map_err(|err| anyhow::anyhow!("build image viewer window: {err}"))?;
+
+    Ok(())
+}
+
+/// 打开或切换到图片查看器窗口并定位到指定条目，同时记录当前筛选条件用于前后翻页。
+pub fn open_image_viewer(
+    app_handle: &AppHandle,
+    item_id: String,
+    query: Option<crate::db::models::ClipboardItemQuery>,
+) -> Result<()> {
+    let exists = app_handle
+        .get_webview_window(IMAGE_VIEWER_WINDOW_LABEL)
+        .is_some();
+
+    set_image_viewer_item_id(Some(item_id.clone()));
+    set_image_viewer_query(query.clone());
+    show_window(app_handle, IMAGE_VIEWER_WINDOW_LABEL)?;
+
+    if exists {
+        app_handle
+            .emit_to(
+                IMAGE_VIEWER_WINDOW_LABEL,
+                IMAGE_VIEWER_SHOW_EVENT,
+                ImageViewerShowPayload { item_id, query },
+            )
+            .map_err(|err| anyhow::anyhow!("emit image viewer show: {err}"))?;
+    }
+
+    Ok(())
+}
+
+/// 获取图片查看器当前目标条目 id。
+pub fn current_image_viewer_item_id() -> Option<String> {
+    IMAGE_VIEWER_ITEM_ID
+        .lock()
+        .unwrap_or_else(|poisoned| {
+            log::error!("image viewer item id mutex poisoned on read, recovering");
+            poisoned.into_inner()
+        })
+        .clone()
+}
+
+/// 获取图片查看器打开时携带的列表筛选条件（用于前后翻页与过滤一致）。
+pub fn current_image_viewer_query() -> Option<crate::db::models::ClipboardItemQuery> {
+    IMAGE_VIEWER_QUERY
+        .lock()
+        .unwrap_or_else(|poisoned| {
+            log::error!("image viewer query mutex poisoned on read, recovering");
+            poisoned.into_inner()
+        })
+        .clone()
+}
+
+fn set_image_viewer_item_id(item_id: Option<String>) {
+    let mut guard = IMAGE_VIEWER_ITEM_ID.lock().unwrap_or_else(|poisoned| {
+        log::error!("image viewer item id mutex poisoned on set, recovering");
+        poisoned.into_inner()
+    });
+    *guard = item_id;
+}
+
+fn set_image_viewer_query(query: Option<crate::db::models::ClipboardItemQuery>) {
+    let mut guard = IMAGE_VIEWER_QUERY.lock().unwrap_or_else(|poisoned| {
+        log::error!("image viewer query mutex poisoned on set, recovering");
+        poisoned.into_inner()
+    });
+    *guard = query;
 }
 
 /// 创建并显示首次启动引导窗口。

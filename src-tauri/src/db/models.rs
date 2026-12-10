@@ -127,6 +127,18 @@ pub enum ClipboardAction {
     PasteAsPath,
     /// 复制回剪贴板（恒在）。
     Copy,
+    /// 编辑文本条目正文（`kind = text`）。
+    EditText,
+    /// 对文本条目进行格式转换（`kind = text`）。
+    TransformText,
+    /// 生成离线二维码预览（`kind = text`）。
+    ShowQrCode,
+    /// 在独立图片查看器窗口打开大图/缩放（`kind = image` 或单图预览 Files）。
+    ViewImage,
+    /// 使用系统离线 OCR 提取图片文字（`kind = image` 或单图预览 Files）。
+    OcrImage,
+    /// 离线解析图片内的二维码内容（`kind = image` 或单图预览 Files）。
+    DecodeQr,
     /// 将图片条目另存到本地文件（`kind = image`）。
     SaveImage,
     /// 在浏览器打开链接（`sub_kind = url`）。
@@ -193,6 +205,9 @@ pub struct ClipboardGroup {
     pub icon: String,
     pub is_hidden: bool,
     pub sort_order: i64,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub item_count: i64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -209,17 +224,32 @@ pub enum ClipboardItemSort {
     UseCount,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ClipboardDateRange {
+    Today,
+    Last7Days,
+    Last30Days,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ClipboardItemQuery {
     pub kind: Option<ClipboardKind>,
     pub group_id: Option<String>,
+    pub ungrouped_only: Option<bool>,
+    pub source_app_id: Option<String>,
+    pub date_range: Option<ClipboardDateRange>,
+    pub has_note: Option<bool>,
     pub favorite: Option<bool>,
     pub pinned: Option<bool>,
     /// 列表顶部 Tab 过滤（前端只需传这一个；Rust 侧翻译成 kind / favorite）。
     /// 显式设置时覆盖 `kind` / `favorite`；为 None 时走显式字段（保留给单测）。
     pub group: Option<ClipboardGroupFilter>,
     pub keyword: Option<String>,
+    /// `true` 时将 `keyword` 按正则表达式匹配 `search_text` / `content` / `note`（忽略大小写）。
+    #[serde(default)]
+    pub regex: bool,
     pub sort: ClipboardItemSort,
     pub limit: i64,
     pub offset: i64,
@@ -241,10 +271,15 @@ impl Default for ClipboardItemQuery {
         Self {
             kind: None,
             group_id: None,
+            ungrouped_only: None,
+            source_app_id: None,
+            date_range: None,
+            has_note: None,
             favorite: None,
             pinned: None,
             group: None,
             keyword: None,
+            regex: false,
             sort: ClipboardItemSort::UpdatedAt,
             limit: 20,
             offset: 0,
@@ -262,4 +297,52 @@ pub struct ClipboardItemPage {
     pub list: Vec<ClipboardItem>,
     pub total: i64,
     pub has_more: bool,
+}
+
+/// 批量多选所需的轻量条目元信息（仅 id、类型与保护标记，不含大文本或完整路径）。
+#[derive(Debug, Clone, Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardItemSelectionEntry {
+    pub id: String,
+    pub kind: ClipboardKind,
+    pub is_favorite: bool,
+    pub is_pinned: bool,
+    pub is_sensitive: bool,
+    #[sqlx(skip)]
+    #[serde(default)]
+    pub is_image: bool,
+}
+
+/// 回收站条目展示模型（已软删除、可还原或彻底清除）。
+#[derive(Debug, Clone, Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashedClipboardItem {
+    pub id: String,
+    pub kind: ClipboardKind,
+    pub sub_kind: Option<ClipboardSubKind>,
+    pub content: String,
+    pub summary: Option<String>,
+    pub size: Option<i64>,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub is_sensitive: bool,
+    pub note: Option<String>,
+    pub deleted_at: DateTime<Utc>,
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_app_name: Option<String>,
+    #[sqlx(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_thumbnail_path: Option<String>,
+    #[sqlx(skip)]
+    #[serde(default)]
+    pub display_deleted_at: String,
+}
+
+/// 回收站分页查询结果。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashedClipboardItemPage {
+    pub list: Vec<TrashedClipboardItem>,
+    pub total: i64,
 }

@@ -208,12 +208,11 @@ fn is_scheduled_task_path_valid() -> bool {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
 
-    let current_exe = match std::env::current_exe() {
-        Ok(path) => path.to_string_lossy().to_lowercase(),
-        Err(_) => return false,
+    let Ok(current_exe) = std::env::current_exe() else {
+        return false;
     };
     let output = Command::new("schtasks")
-        .args(["/Query", "/TN", TASK_NAME, "/FO", "LIST", "/V"])
+        .args(["/Query", "/TN", TASK_NAME, "/XML"])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
 
@@ -224,13 +223,13 @@ fn is_scheduled_task_path_valid() -> bool {
         return false;
     }
 
-    String::from_utf8_lossy(&output.stdout)
-        .to_lowercase()
-        .contains(&current_exe)
+    let xml = decode_schtasks_output(&output.stdout);
+    is_scheduled_task_xml_valid(&xml, &current_exe)
 }
 
 #[cfg(target_os = "windows")]
 fn create_scheduled_task() -> Result<()> {
+    use std::io::Write;
     use std::os::windows::process::CommandExt;
     use std::process::Command;
 
@@ -251,14 +250,71 @@ fn create_scheduled_task() -> Result<()> {
         .output()
         .context("failed to create administrator launch task")?;
 
-    if output.status.success() {
-        return Ok(());
+    if !output.status.success() {
+        let stderr = decode_schtasks_output(&output.stderr).trim().to_owned();
+        let stdout = decode_schtasks_output(&output.stdout).trim().to_owned();
+        let detail = if stderr.is_empty() { stdout } else { stderr };
+        return Err(AppError::Other(anyhow::anyhow!(
+            "failed to create administrator launch task: {detail}"
+        )));
     }
 
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    Err(AppError::Other(anyhow::anyhow!(
-        "failed to create administrator launch task: {stderr}"
-    )))
+    let query_output = Command::new("schtasks")
+        .args(["/Query", "/TN", TASK_NAME, "/XML"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .context("failed to query created administrator launch task XML")?;
+
+    if !query_output.status.success() {
+        let stderr = decode_schtasks_output(&query_output.stderr)
+            .trim()
+            .to_owned();
+        let stdout = decode_schtasks_output(&query_output.stdout)
+            .trim()
+            .to_owned();
+        let detail = if stderr.is_empty() { stdout } else { stderr };
+        return Err(AppError::Other(anyhow::anyhow!(
+            "failed to read administrator launch task XML: {detail}"
+        )));
+    }
+
+    let raw_xml = decode_schtasks_output(&query_output.stdout);
+    let patched_xml = patch_scheduled_task_xml(&raw_xml);
+    let encoded_xml = encode_task_xml_utf16le(&patched_xml);
+
+    let mut temp_file = tempfile::Builder::new()
+        .prefix("ecopaste-admin-task-")
+        .suffix(".xml")
+        .tempfile()
+        .context("failed to create temporary scheduled task XML file")?;
+    temp_file
+        .write_all(&encoded_xml)
+        .context("failed to write temporary scheduled task XML file")?;
+    temp_file
+        .flush()
+        .context("failed to flush temporary scheduled task XML file")?;
+
+    let xml_path = temp_file.path().to_string_lossy().into_owned();
+    let import_output = Command::new("schtasks")
+        .args(["/Create", "/TN", TASK_NAME, "/XML", &xml_path, "/F"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .context("failed to import patched administrator launch task XML")?;
+
+    if !import_output.status.success() {
+        let stderr = decode_schtasks_output(&import_output.stderr)
+            .trim()
+            .to_owned();
+        let stdout = decode_schtasks_output(&import_output.stdout)
+            .trim()
+            .to_owned();
+        let detail = if stderr.is_empty() { stdout } else { stderr };
+        return Err(AppError::Other(anyhow::anyhow!(
+            "failed to configure administrator launch task power/instance policy: {detail}"
+        )));
+    }
+
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
@@ -429,4 +485,156 @@ fn wide_null(value: &str) -> Vec<u16> {
         .encode_wide()
         .chain(std::iter::once(0))
         .collect()
+}
+
+#[cfg(target_os = "windows")]
+fn decode_schtasks_output(bytes: &[u8]) -> String {
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    if bytes.len() >= 2 && bytes[1] == 0 {
+        let units: Vec<u16> = bytes
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+#[cfg(target_os = "windows")]
+fn xml_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+#[cfg(target_os = "windows")]
+fn replace_or_insert_xml_setting(xml: &str, tag: &str, desired_value: &str) -> String {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    if let Some(start) = xml.find(&open) {
+        let value_start = start + open.len();
+        if let Some(rel_end) = xml[value_start..].find(&close) {
+            let value_end = value_start + rel_end;
+            let mut updated = String::with_capacity(xml.len() + desired_value.len());
+            updated.push_str(&xml[..value_start]);
+            updated.push_str(desired_value);
+            updated.push_str(&xml[value_end..]);
+            return updated;
+        }
+    }
+
+    if let Some(settings_end) = xml.find("</Settings>") {
+        let mut updated =
+            String::with_capacity(xml.len() + open.len() + desired_value.len() + close.len() + 6);
+        updated.push_str(&xml[..settings_end]);
+        updated.push_str("  ");
+        updated.push_str(&open);
+        updated.push_str(desired_value);
+        updated.push_str(&close);
+        updated.push('\n');
+        updated.push_str(&xml[settings_end..]);
+        return updated;
+    }
+
+    xml.to_owned()
+}
+
+#[cfg(target_os = "windows")]
+fn patch_scheduled_task_xml(xml: &str) -> String {
+    let mut patched = xml.to_owned();
+    patched = replace_or_insert_xml_setting(&patched, "DisallowStartIfOnBatteries", "false");
+    patched = replace_or_insert_xml_setting(&patched, "StopIfGoingOnBatteries", "false");
+    patched = replace_or_insert_xml_setting(&patched, "MultipleInstancesPolicy", "Parallel");
+    patched = replace_or_insert_xml_setting(&patched, "ExecutionTimeLimit", "PT0S");
+    patched
+}
+
+#[cfg(target_os = "windows")]
+fn encode_task_xml_utf16le(xml: &str) -> Vec<u8> {
+    let normalized = xml
+        .replace("encoding=\"UTF-8\"", "encoding=\"UTF-16\"")
+        .replace("encoding=\"utf-8\"", "encoding=\"UTF-16\"");
+    let mut out = Vec::with_capacity(2 + normalized.len() * 2);
+    out.extend_from_slice(&[0xFF, 0xFE]);
+    for unit in normalized.encode_utf16() {
+        out.extend_from_slice(&unit.to_le_bytes());
+    }
+    out
+}
+
+#[cfg(target_os = "windows")]
+fn is_scheduled_task_xml_valid(xml: &str, current_exe: &Path) -> bool {
+    let lower = xml.to_lowercase();
+    let exe_lower = current_exe.to_string_lossy().to_lowercase();
+    let exe_escaped = xml_escape(&exe_lower);
+    let has_matching_command = lower.contains(&format!("<command>{exe_escaped}</command>"))
+        || lower.contains(&format!("<command>\"{exe_escaped}\"</command>"))
+        || lower.contains(&format!("<command>{exe_lower}</command>"))
+        || lower.contains(&format!("<command>\"{exe_lower}\"</command>"));
+
+    has_matching_command
+        && lower.contains("<disallowstartifonbatteries>false</disallowstartifonbatteries>")
+        && lower.contains("<stopifgoingonbatteries>false</stopifgoingonbatteries>")
+        && lower.contains("<multipleinstancespolicy>parallel</multipleinstancespolicy>")
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    const LEGACY_TASK_XML: &str = "\
+<?xml version=\"1.0\" encoding=\"UTF-16\"?>
+<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>true</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>true</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT72H</ExecutionTimeLimit>
+  </Settings>
+  <Actions Context=\"Author\">
+    <Exec>
+      <Command>E:\\EcoPaste\\EcoPaste.exe</Command>
+      <Arguments>--ecopaste-admin-restarted</Arguments>
+    </Exec>
+  </Actions>
+</Task>";
+
+    #[test]
+    fn scheduled_task_xml_disables_battery_limits_and_enables_parallel_instances() {
+        let exe = PathBuf::from(r"E:\EcoPaste\EcoPaste.exe");
+        assert!(!is_scheduled_task_xml_valid(LEGACY_TASK_XML, &exe));
+
+        let patched = patch_scheduled_task_xml(LEGACY_TASK_XML);
+        assert!(is_scheduled_task_xml_valid(&patched, &exe));
+        assert!(patched.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
+
+        let bytes = encode_task_xml_utf16le(&patched);
+        assert_eq!(&bytes[..2], &[0xFF, 0xFE]);
+        let round_trip = decode_schtasks_output(&bytes);
+        assert!(is_scheduled_task_xml_valid(&round_trip, &exe));
+    }
+
+    #[test]
+    fn scheduled_task_xml_validation_requires_matching_executable_path() {
+        let patched = patch_scheduled_task_xml(LEGACY_TASK_XML);
+        let other_exe = PathBuf::from(r"D:\Other\EcoPaste.exe");
+        assert!(!is_scheduled_task_xml_valid(&patched, &other_exe));
+    }
 }

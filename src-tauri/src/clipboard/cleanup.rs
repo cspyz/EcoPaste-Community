@@ -11,8 +11,11 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use super::storage::ImageStore;
 use super::watcher::CLIPBOARD_UPDATED_EVENT;
-use crate::db::items::cleanup_history;
+use crate::db::items::{cleanup_history, purge_expired_trash, unreferenced_image_files};
 use crate::settings::{Retention, RetentionUnit, SettingsStore};
+
+/// 回收站条目自动清理保留天数（7 天）。
+const TRASH_RETENTION_DAYS: i64 = 7;
 
 /// 调度器检查设置与到期状态的频率；真正清理只在用户设置周期到期后执行。
 const SCHEDULER_TICK_INTERVAL: Duration = Duration::from_secs(60);
@@ -42,6 +45,23 @@ pub fn spawn(app: AppHandle) {
 }
 
 async fn run_once(app: &AppHandle) {
+    let pool = app.state::<crate::db::DatabaseState>().pool().await;
+
+    let trash_cutoff = Utc::now() - ChronoDuration::days(TRASH_RETENTION_DAYS);
+    match purge_expired_trash(&pool, trash_cutoff).await {
+        Ok(outcome) if outcome.removed == 0 => {}
+        Ok(outcome) => {
+            if let Ok(unused) = unreferenced_image_files(&pool, &outcome.image_files).await {
+                remove_images(app, &unused);
+            }
+            log::info!(
+                "trash auto-purge removed {} expired item(s)",
+                outcome.removed
+            );
+        }
+        Err(err) => log::warn!("trash auto-purge failed: {err}"),
+    }
+
     let history = match app.try_state::<SettingsStore>() {
         Some(store) => store.snapshot().clipboard.history,
         None => return,
@@ -54,11 +74,12 @@ async fn run_once(app: &AppHandle) {
         return;
     }
 
-    let pool = app.state::<crate::db::DatabaseState>().pool().await;
     match cleanup_history(&pool, cutoff, max).await {
         Ok(outcome) if outcome.removed == 0 => {}
         Ok(outcome) => {
-            remove_images(app, &outcome.image_files);
+            if let Ok(unused) = unreferenced_image_files(&pool, &outcome.image_files).await {
+                remove_images(app, &unused);
+            }
             log::info!("history cleanup removed {} item(s)", outcome.removed);
             if let Err(err) = app.emit(
                 CLIPBOARD_UPDATED_EVENT,

@@ -12,13 +12,14 @@ interface AssetImageProps
  * 统一渲染 Tauri 本地文件图片：输入文件路径，内部转成 webview 可加载 URL。
  */
 const AssetImage: FC<AssetImageProps> = (props) => {
-  const { alt, protocol, src, className, ...rest } = props;
+  const { alt, protocol, src, className, decoding = "async", ...rest } = props;
 
   if (!src) return null;
 
   return (
     <img
       alt={alt}
+      decoding={decoding}
       src={toAssetUrl(src, protocol)}
       {...rest}
       className={cn("pointer-events-none", className)}

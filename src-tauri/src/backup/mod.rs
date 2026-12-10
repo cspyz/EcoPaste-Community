@@ -497,14 +497,18 @@ async fn load_counts(pool: &SqlitePool) -> Result<BackupCounts> {
 
 async fn count_items(pool: &SqlitePool, kind: Option<&str>) -> Result<i64> {
     let count = if let Some(kind) = kind {
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM clipboard_items WHERE kind = ?")
-            .bind(kind)
-            .fetch_one(pool)
-            .await
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM clipboard_items WHERE deleted_at IS NULL AND kind = ?",
+        )
+        .bind(kind)
+        .fetch_one(pool)
+        .await
     } else {
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM clipboard_items")
-            .fetch_one(pool)
-            .await
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM clipboard_items WHERE deleted_at IS NULL",
+        )
+        .fetch_one(pool)
+        .await
     }
     .context("failed to count backup items")?;
 
@@ -1169,20 +1173,31 @@ async fn merge_items(
     tx: &mut sqlx::Transaction<'_, Sqlite>,
     backup: &SqlitePool,
 ) -> Result<MergeOutcome> {
-    let rows = sqlx::query_as::<_, BackupItemRow>(
+    let has_deleted_at: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('clipboard_items') WHERE name = 'deleted_at'",
+    )
+    .fetch_one(backup)
+    .await
+    .unwrap_or(0);
+    let select_sql = if has_deleted_at > 0 {
         "SELECT id, kind, sub_kind, group_id, source_app_id, content, content_hash, search_text, \
          summary, file_types, size, width, height, use_count, is_favorite, is_pinned, is_sensitive, platform, note, \
-         created_at, updated_at FROM clipboard_items ORDER BY created_at ASC",
-    )
-    .fetch_all(backup)
-    .await
-    .context("failed to read backup items")?;
+         created_at, updated_at FROM clipboard_items WHERE deleted_at IS NULL ORDER BY created_at ASC"
+    } else {
+        "SELECT id, kind, sub_kind, group_id, source_app_id, content, content_hash, search_text, \
+         summary, file_types, size, width, height, use_count, is_favorite, is_pinned, is_sensitive, platform, note, \
+         created_at, updated_at FROM clipboard_items ORDER BY created_at ASC"
+    };
+    let rows = sqlx::query_as::<_, BackupItemRow>(select_sql)
+        .fetch_all(backup)
+        .await
+        .context("failed to read backup items")?;
 
     let mut imported_items = 0;
     let mut skipped_items = 0;
     for row in rows {
         let exists: Option<i64> = sqlx::query_scalar(
-            "SELECT 1 FROM clipboard_items WHERE kind = ? AND content_hash = ? LIMIT 1",
+            "SELECT 1 FROM clipboard_items WHERE deleted_at IS NULL AND kind = ? AND content_hash = ? LIMIT 1",
         )
         .bind(row.kind.as_str())
         .bind(row.content_hash.as_str())
@@ -1447,6 +1462,8 @@ fn dir_size(path: &Path) -> Result<u64> {
 
     Ok(total)
 }
+
+pub mod scheduler;
 
 fn app_error<T>(message: impl Into<String>) -> Result<T> {
     Err(AppError::Other(anyhow!(message.into())))

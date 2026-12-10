@@ -1,17 +1,18 @@
 //! 拖拽相关命令：把条目作为 OS 级 drag-out 拖出剪贴板窗口到外部应用。
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use sqlx::SqlitePool;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::clipboard::{icon_png, FileIconStore, ImageStore};
 use crate::core::{AppError, Result};
-use crate::db::items::find_item_by_id;
+use crate::db::items::{find_item_by_id, list_items_by_ids};
 use crate::db::models::{ClipboardItem, ClipboardKind, ClipboardSubKind, Platform};
 use crate::db::DatabaseState;
 use crate::drag_out;
-use crate::settings::Language;
+use crate::settings::{Language, SettingsStore};
 use crate::window::{self, CLIPBOARD_WINDOW_LABEL};
 
 /// 拖拽载荷：按 kind 解析成统一表示，再分派到对应的 drag-out 实现。
@@ -55,14 +56,58 @@ pub async fn start_drag_clipboard_item(
 
     let lang = crate::i18n::current_language(&app);
     let payload = resolve_drag_payload(&item, &store, lang)?;
-
     let window = window::get_window(&app, CLIPBOARD_WINDOW_LABEL)?;
-
     let preview = build_preview(&item, &payload, &store, &file_icon_store, &pool).await;
 
+    run_drag_on_main_thread(&app, window, payload, preview)
+}
+
+/// 把多选条目作为 OS drag 批量拖出剪贴板窗口：
+/// - 若选中项包含可用图片或文件，收集全部有效路径合并为多文件拖出；
+/// - 否则将选中文本拼接为纯文本拖出。
+#[tauri::command]
+pub async fn start_drag_clipboard_items(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+    store: State<'_, ImageStore>,
+    file_icon_store: State<'_, FileIconStore>,
+    ids: Vec<String>,
+) -> Result<()> {
+    let pool = db.pool().await;
+    let sort = app
+        .state::<SettingsStore>()
+        .snapshot()
+        .clipboard
+        .content
+        .sort;
+    let items = list_items_by_ids(&pool, &ids, sort).await?;
+    let lang = crate::i18n::current_language(&app);
+
+    if items.is_empty() {
+        return Err(AppError::Clipboard(
+            crate::i18n::commands::label(lang, crate::i18n::commands::Key::DragSelectionEmpty)
+                .to_owned(),
+        ));
+    }
+
+    let (payload, preview_anchor) = resolve_batch_drag_payload(&items, &store, lang)?;
+    let window = window::get_window(&app, CLIPBOARD_WINDOW_LABEL)?;
+    let preview = match preview_anchor {
+        Some(anchor) => build_preview(anchor, &payload, &store, &file_icon_store, &pool).await,
+        None => None,
+    };
+
+    run_drag_on_main_thread(&app, window, payload, preview)
+}
+
+fn run_drag_on_main_thread(
+    app: &AppHandle,
+    window: tauri::WebviewWindow,
+    payload: DragPayload,
+    preview: Option<Vec<u8>>,
+) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
-        let window = window.clone();
         app.run_on_main_thread(move || {
             if let Err(err) = dispatch_drag(&window, payload, preview) {
                 log::error!("start drag (macos) failed: {err}");
@@ -84,6 +129,82 @@ pub async fn start_drag_clipboard_item(
     }
 
     Ok(())
+}
+
+fn resolve_batch_drag_payload<'a>(
+    items: &'a [ClipboardItem],
+    store: &ImageStore,
+    lang: Language,
+) -> Result<(DragPayload, Option<&'a ClipboardItem>)> {
+    let mut seen_paths = HashSet::new();
+    let mut file_paths = Vec::new();
+    let mut first_media_item: Option<&ClipboardItem> = None;
+
+    for item in items {
+        match item.kind {
+            ClipboardKind::Files => {
+                for line in item.content.split('\n').filter(|s| !s.is_empty()) {
+                    let path = PathBuf::from(line);
+                    if path.exists() && seen_paths.insert(path.clone()) {
+                        if first_media_item.is_none() {
+                            first_media_item = Some(item);
+                        }
+                        file_paths.push(path);
+                    }
+                }
+            }
+            ClipboardKind::Image => {
+                let path = store.origin_path(&item.content);
+                if path.exists() && seen_paths.insert(path.clone()) {
+                    if first_media_item.is_none() {
+                        first_media_item = Some(item);
+                    }
+                    file_paths.push(path);
+                }
+            }
+            ClipboardKind::Text => {}
+        }
+    }
+
+    if !file_paths.is_empty() {
+        return Ok((DragPayload::Files(file_paths), first_media_item));
+    }
+
+    let texts: Vec<&str> = items
+        .iter()
+        .filter(|item| item.kind == ClipboardKind::Text)
+        .filter_map(|item| {
+            let plain = match item.sub_kind {
+                Some(ClipboardSubKind::Html | ClipboardSubKind::Rtf) => item
+                    .search_text
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(item.content.as_str()),
+                _ => item.content.as_str(),
+            };
+            if plain.is_empty() {
+                None
+            } else {
+                Some(plain)
+            }
+        })
+        .collect();
+
+    if texts.is_empty() {
+        return Err(AppError::Clipboard(
+            crate::i18n::commands::label(lang, crate::i18n::commands::Key::DragSelectionEmpty)
+                .to_owned(),
+        ));
+    }
+
+    Ok((
+        DragPayload::Text {
+            plain: texts.join("\n\n"),
+            html: None,
+            rtf: None,
+        },
+        None,
+    ))
 }
 
 /// 把 DragPayload 派发到对应的 drag_out::* 实现。

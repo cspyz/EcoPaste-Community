@@ -185,17 +185,30 @@ fn write_atomic(path: &Path, settings: &Settings) -> Result<()> {
 fn validate_settings(settings: &Settings) -> Result<()> {
     validate_window_open_group(&settings.clipboard.window.select_group_on_open)?;
 
-    let open_clipboard = normalize_shortcut_value(&settings.shortcuts.open_clipboard);
-    let open_preference = normalize_shortcut_value(&settings.shortcuts.open_preference);
-
-    if open_clipboard.is_empty() || open_preference.is_empty() {
-        return Ok(());
+    if !(60..=100).contains(&settings.appearance.window_opacity) {
+        return Err(AppError::Other(anyhow::anyhow!(
+            "window opacity must be between 60 and 100"
+        )));
     }
 
-    if open_clipboard == open_preference {
-        return Err(AppError::Other(anyhow::anyhow!(
-            "global shortcuts must be unique"
-        )));
+    let bindings = [
+        &settings.shortcuts.open_clipboard,
+        &settings.shortcuts.open_preference,
+        &settings.shortcuts.paste_plain_global,
+        &settings.shortcuts.toggle_listen,
+        &settings.shortcuts.paste_stack_next,
+    ];
+    let mut seen = std::collections::HashSet::new();
+    for raw in bindings {
+        let normalized = normalize_shortcut_value(raw);
+        if normalized.is_empty() {
+            continue;
+        }
+        if !seen.insert(normalized) {
+            return Err(AppError::Other(anyhow::anyhow!(
+                "global shortcuts must be unique"
+            )));
+        }
     }
 
     Ok(())
@@ -354,5 +367,16 @@ mod tests {
         settings.clipboard.window.select_group_on_open = "invalid".to_owned();
 
         assert!(validate_settings(&settings).is_err());
+    }
+
+    #[test]
+    fn validate_settings_rejects_duplicate_extended_shortcuts_and_bad_opacity() {
+        let mut duplicate = Settings::default();
+        duplicate.shortcuts.paste_plain_global = duplicate.shortcuts.open_clipboard.clone();
+        assert!(validate_settings(&duplicate).is_err());
+
+        let mut bad_opacity = Settings::default();
+        bad_opacity.appearance.window_opacity = 40;
+        assert!(validate_settings(&bad_opacity).is_err());
     }
 }

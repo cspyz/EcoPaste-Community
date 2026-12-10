@@ -59,6 +59,21 @@ pub async fn list_all_apps(pool: &SqlitePool) -> Result<Vec<ClipboardApp>> {
     Ok(rows)
 }
 
+/// 列出全部已被历史记录引用的来源应用，按名称大小写不敏感升序。
+pub async fn list_referenced_apps(pool: &SqlitePool) -> Result<Vec<ClipboardApp>> {
+    let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(SELECT_APP);
+    qb.push(
+        " WHERE EXISTS (SELECT 1 FROM clipboard_items WHERE clipboard_items.source_app_id = clipboard_apps.id AND clipboard_items.deleted_at IS NULL) \
+         ORDER BY name COLLATE NOCASE ASC, id ASC",
+    );
+    let rows = qb
+        .build_query_as::<ClipboardApp>()
+        .fetch_all(pool)
+        .await
+        .context("failed to list referenced clipboard apps")?;
+    Ok(rows)
+}
+
 /// 删除未被历史记录引用的来源应用，返回实际删除的应用 id。
 pub async fn delete_unreferenced_apps(pool: &SqlitePool, ids: &[String]) -> Result<Vec<String>> {
     let mut deleted = Vec::new();
@@ -84,27 +99,17 @@ pub async fn delete_unreferenced_apps(pool: &SqlitePool, ids: &[String]) -> Resu
 }
 
 /// upsert：id 已存在则只刷新 name / icon_file / updated_at；不存在则全量插入。
-/// 显式分两路而非依赖 `INSERT OR REPLACE`：后者会重置 created_at 与（潜在的）外键级联。
+/// 使用单条 SQLite `ON CONFLICT(id) DO UPDATE` 原子完成，避免并发高频剪贴板写入触发竞态，
+/// 同时保留原有 `created_at` 与关联外键记录。
 pub async fn upsert_app(pool: &SqlitePool, app: &ClipboardApp) -> Result<()> {
     let now = Utc::now();
-    let updated = sqlx::query(
-        "UPDATE clipboard_apps SET name = ?, icon_file = ?, updated_at = ? WHERE id = ?",
-    )
-    .bind(app.name.as_str())
-    .bind(app.icon_file.as_deref())
-    .bind(now)
-    .bind(app.id.as_str())
-    .execute(pool)
-    .await
-    .context("failed to update clipboard app")?;
-
-    if updated.rows_affected() > 0 {
-        return Ok(());
-    }
-
     sqlx::query(
         "INSERT INTO clipboard_apps (id, name, icon_file, platform, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?)",
+         VALUES (?, ?, ?, ?, ?, ?) \
+         ON CONFLICT(id) DO UPDATE SET \
+             name = excluded.name, \
+             icon_file = excluded.icon_file, \
+             updated_at = ?",
     )
     .bind(app.id.as_str())
     .bind(app.name.as_str())
@@ -112,9 +117,10 @@ pub async fn upsert_app(pool: &SqlitePool, app: &ClipboardApp) -> Result<()> {
     .bind(app.platform)
     .bind(app.created_at)
     .bind(app.updated_at)
+    .bind(now)
     .execute(pool)
     .await
-    .context("failed to insert clipboard app")?;
+    .context("failed to upsert clipboard app")?;
     Ok(())
 }
 
@@ -173,5 +179,56 @@ mod tests {
     async fn find_missing_returns_none() {
         let pool = memory_pool().await;
         assert!(find_app_by_id(&pool, "nope").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn list_referenced_apps_returns_only_apps_used_by_items() {
+        use crate::db::items::{content_hash, insert_item};
+        use crate::db::models::{ClipboardItem, ClipboardKind};
+
+        let pool = memory_pool().await;
+        let used = sample_app("com.example.used");
+        let unused = sample_app("com.example.unused");
+        upsert_app(&pool, &used).await.unwrap();
+        upsert_app(&pool, &unused).await.unwrap();
+
+        let ts = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let item = ClipboardItem {
+            id: "item1".to_owned(),
+            kind: ClipboardKind::Text,
+            sub_kind: None,
+            group_id: None,
+            source_app_id: Some(used.id.clone()),
+            content_hash: content_hash(ClipboardKind::Text, "hello"),
+            content: "hello".to_owned(),
+            search_text: Some("hello".to_owned()),
+            summary: Some("hello".to_owned()),
+            file_types: None,
+            size: None,
+            width: None,
+            height: None,
+            use_count: 1,
+            is_favorite: false,
+            is_pinned: false,
+            is_sensitive: false,
+            platform: Platform::Macos,
+            note: None,
+            created_at: ts,
+            updated_at: ts,
+            source_app_name: None,
+            source_app_icon_file: None,
+            source_app_icon_path: None,
+            image_thumbnail_path: None,
+            file_entries: None,
+            files_preview_kind: None,
+            available_actions: Vec::new(),
+            color_preview: None,
+            display_created_at: String::new(),
+        };
+        insert_item(&pool, &item).await.unwrap();
+
+        let referenced = list_referenced_apps(&pool).await.unwrap();
+        assert_eq!(referenced.len(), 1);
+        assert_eq!(referenced[0].id, used.id);
     }
 }

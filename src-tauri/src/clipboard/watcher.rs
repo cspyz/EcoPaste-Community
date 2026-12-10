@@ -8,11 +8,10 @@
 //! 从而绕开其 `Send` 约束；只有 `Send` 的数据（`AppHandle`、`item`）会被
 //! 投递进 Tauri 异步运行时做 sqlx 入库与事件 emit。
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use clipboard_rs::{ClipboardHandler, ClipboardWatcher, ClipboardWatcherContext};
 use serde_json::json;
 use sqlx::SqlitePool;
@@ -34,6 +33,21 @@ use crate::settings::SettingsStore;
 /// 剪贴板更新事件名。前端监听此事件后增量刷新 / 重新拉取列表。
 pub const CLIPBOARD_UPDATED_EVENT: &str = "clipboard://updated";
 
+/// 剪贴板监听状态变化事件名。
+pub const CLIPBOARD_LISTEN_STATUS_EVENT: &str = "clipboard://listen-status";
+
+/// 控制后台 OCR 自动索引并发度为 1，防止连拍截图时集中占用 CPU。
+static OCR_INDEX_SEMAPHORE: LazyLock<tokio::sync::Semaphore> =
+    LazyLock::new(|| tokio::sync::Semaphore::const_new(1));
+
+/// 前端展示监听暂停横幅与定时恢复状态。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListenStatusPayload {
+    pub is_paused: bool,
+    pub paused_until: Option<i64>,
+}
+
 /// macOS 轮询 `changeCount` 的间隔。上游 clipboard-rs 默认 500ms，对复制响应（尤其图片）
 /// 偏慢；我们 fork 出 `new_with_interval` 后调到 120ms，跟手且 CPU 开销可忽略。
 /// Windows 走事件驱动（`WM_CLIPBOARDUPDATE`），此值被忽略。
@@ -41,10 +55,11 @@ const CLIPBOARD_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_m
 
 /// Another clipboard listener can briefly hold the Windows clipboard open. Retry those read
 /// failures within a bounded window before dropping the update.
-const CLIPBOARD_READ_RETRY_DELAYS: [Duration; 3] = [
-    Duration::from_millis(15),
-    Duration::from_millis(35),
-    Duration::from_millis(75),
+const CLIPBOARD_READ_RETRY_DELAYS: [Duration; 4] = [
+    Duration::from_millis(20),
+    Duration::from_millis(50),
+    Duration::from_millis(100),
+    Duration::from_millis(180),
 ];
 
 fn read_with_retry<T, E>(
@@ -62,18 +77,105 @@ fn read_with_retry<T, E>(
     result
 }
 
-/// 监听暂停开关。托盘菜单「停止监听」翻转，handler 早返回跳过整条入库链路。
-/// 用 `Arc<AtomicBool>` 跨线程共享；不停 watcher 线程本身，避免反复重建平台句柄。
+#[derive(Debug, Default)]
+struct PauseState {
+    paused: bool,
+    paused_until: Option<DateTime<Utc>>,
+    generation: u64,
+}
+
+/// 监听暂停开关。支持永久暂停与定时自动恢复，通过 [`Arc<Mutex<PauseState>>`] 跨线程共享。
 #[derive(Debug, Default, Clone)]
-pub struct WatcherPause(Arc<AtomicBool>);
+pub struct WatcherPause(Arc<Mutex<PauseState>>);
 
 impl WatcherPause {
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, PauseState> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     pub fn is_paused(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
+        let mut guard = self.lock_state();
+        if guard.paused {
+            if let Some(until) = guard.paused_until {
+                if Utc::now() >= until {
+                    guard.paused = false;
+                    guard.paused_until = None;
+                    guard.generation = guard.generation.wrapping_add(1);
+                }
+            }
+        }
+        guard.paused
     }
 
     pub fn set_paused(&self, paused: bool) {
-        self.0.store(paused, Ordering::Relaxed);
+        let mut guard = self.lock_state();
+        guard.paused = paused;
+        guard.paused_until = None;
+        guard.generation = guard.generation.wrapping_add(1);
+    }
+
+    pub fn status(&self) -> ListenStatusPayload {
+        let _ = self.is_paused();
+        let guard = self.lock_state();
+        ListenStatusPayload {
+            is_paused: guard.paused,
+            paused_until: guard.paused_until.map(|dt| dt.timestamp_millis()),
+        }
+    }
+
+    pub fn emit_status(&self, app: &AppHandle) {
+        let payload = self.status();
+        if let Err(err) = app.emit(CLIPBOARD_LISTEN_STATUS_EVENT, &payload) {
+            log::warn!("emit {CLIPBOARD_LISTEN_STATUS_EVENT} failed: {err}");
+        }
+    }
+
+    pub fn pause_indefinitely(&self, app: &AppHandle) {
+        self.set_paused(true);
+        self.emit_status(app);
+        crate::tray::refresh_menu(app);
+    }
+
+    pub fn resume(&self, app: &AppHandle) {
+        self.set_paused(false);
+        self.emit_status(app);
+        crate::tray::refresh_menu(app);
+    }
+
+    pub fn pause_for_minutes(&self, app: &AppHandle, minutes: u64) {
+        let minutes = minutes.max(1);
+        let my_gen = {
+            let mut guard = self.lock_state();
+            guard.paused = true;
+            guard.paused_until = Some(Utc::now() + chrono::Duration::minutes(minutes as i64));
+            guard.generation = guard.generation.wrapping_add(1);
+            guard.generation
+        };
+        self.emit_status(app);
+        crate::tray::refresh_menu(app);
+
+        let pause = self.clone();
+        let app_handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(minutes * 60)).await;
+            let should_emit = {
+                let mut guard = pause.lock_state();
+                if guard.generation == my_gen && guard.paused {
+                    guard.paused = false;
+                    guard.paused_until = None;
+                    guard.generation = guard.generation.wrapping_add(1);
+                    true
+                } else {
+                    false
+                }
+            };
+            if should_emit {
+                pause.emit_status(&app_handle);
+                crate::tray::refresh_menu(&app_handle);
+            }
+        });
     }
 }
 
@@ -140,7 +242,101 @@ pub async fn persist_and_notify(
             }
         }
     }
+
+    let snapshot = app.try_state::<SettingsStore>().map(|s| s.snapshot());
+    if item_to_write.group_id.is_none() {
+        if let Some(ref settings) = snapshot {
+            let source_app_id = source_app
+                .map(|s| s.id.as_str())
+                .or(item_to_write.source_app_id.as_deref());
+            if let Some(matched_group_id) = super::auto_group::match_auto_group_rule(
+                &settings.clipboard.auto_group_rules,
+                &item_to_write,
+                source_app_id,
+            ) {
+                let exists: Option<i64> =
+                    sqlx::query_scalar("SELECT 1 FROM clipboard_groups WHERE id = ? LIMIT 1")
+                        .bind(&matched_group_id)
+                        .fetch_optional(pool)
+                        .await
+                        .ok()
+                        .flatten();
+                if exists.is_some() {
+                    item_to_write.group_id = Some(matched_group_id);
+                }
+            }
+        }
+    }
+
     let result = upsert_item(pool, &item_to_write).await?;
+
+    // 图片落盘后立即异步生成缩略图，避免滚动到该卡片时主列表首次解码原图导致卡顿。
+    if item_to_write.kind == crate::db::models::ClipboardKind::Image {
+        if let Some(image_store) = app.try_state::<ImageStore>() {
+            let store = image_store.inner().clone();
+            let file_name = item_to_write.content.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                if let Err(err) = store.ensure_thumbnail(&file_name) {
+                    log::debug!(
+                        "background thumbnail pre-generation skipped for {file_name}: {err}"
+                    );
+                }
+            });
+        }
+    }
+
+    // 离线 OCR 自动索引（开启开关、非敏感、新图片或单图文件）写入 search_text 供检索。
+    let ocr_enabled = snapshot
+        .as_ref()
+        .is_some_and(|s| s.clipboard.capture.ocr_auto_index);
+    if ocr_enabled && !item_to_write.is_sensitive && !result.deduplicated {
+        let ocr_path = match item_to_write.kind {
+            crate::db::models::ClipboardKind::Image => app
+                .try_state::<ImageStore>()
+                .map(|s| s.origin_path(&item_to_write.content)),
+            crate::db::models::ClipboardKind::Files => {
+                super::storage::single_image_file_path(&item_to_write.content)
+            }
+            crate::db::models::ClipboardKind::Text => None,
+        };
+        if let Some(path) = ocr_path {
+            let pool_bg = pool.clone();
+            let item_id_bg = result.id.clone();
+            tauri::async_runtime::spawn(async move {
+                let Ok(_permit) = OCR_INDEX_SEMAPHORE.acquire().await else {
+                    return;
+                };
+                match super::ocr::recognize_image_text(&path).await {
+                    Ok(text) => {
+                        let trimmed = text.trim();
+                        if !trimmed.is_empty() {
+                            if let Err(err) = crate::db::items::update_item_search_text(
+                                &pool_bg,
+                                &item_id_bg,
+                                Some(trimmed),
+                            )
+                            .await
+                            {
+                                log::debug!(
+                                    "background OCR search_text update failed for {item_id_bg}: {err}"
+                                );
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        log::debug!("background OCR skipped for {item_id_bg}: {err}");
+                    }
+                }
+            });
+        }
+    }
+
+    if let Some(paste_stack) = app.try_state::<super::paste_stack::PasteStackState>() {
+        if let Some(stack_snapshot) = paste_stack.push_if_enabled(&result.id) {
+            super::paste_stack::emit_updated(app, &stack_snapshot);
+        }
+    }
+
     sound::maybe_play_copy(app);
     if let Err(err) = app.emit(
         CLIPBOARD_UPDATED_EVENT,
@@ -264,39 +460,47 @@ impl ClipboardHandler for ClipboardChangeHandler {
             return;
         }
 
-        // **先**抓前台应用：等异步入库再问，前台早就切回我们自己了。
-        // 自身写回的事件会在下方 guard 处被丢弃，但 detect 仍会无害地返回我们自己的 bundle id——
-        // 顺序换不得：guard 判定依赖 content_hash，必须先把 payload 读出来才能判，
-        // 而 read_all 期间用户可能已经切走前台。
-        let source = source::detect_frontmost();
-
-        // 用户在偏好里勾选了「过滤此应用」时，本次复制整条直接丢弃——不读取、不入库、不 emit。
-        // 提前到读 payload 前判定，省掉无效的 OS 调用 + 图片解码开销。
-        if let Some(src) = &source {
-            let excluded = self
-                .app
-                .try_state::<SettingsStore>()
-                .map(|s| {
-                    s.snapshot()
-                        .clipboard
-                        .filters
-                        .excluded_app_ids
-                        .iter()
-                        .any(|id| id == &src.id)
-                })
-                .unwrap_or(false);
-            if excluded {
-                return;
-            }
-        }
-
         let settings = self
             .app
             .try_state::<SettingsStore>()
             .map(|s| s.snapshot())
             .unwrap_or_default();
+        let record_internal_copy = settings.clipboard.capture.record_internal_copy;
 
-        // 同步读取 + 转换（含图片落盘）：拿到 content_hash 才能判定是否为自身写回。
+        // 先等正在进行的内部写回完成序列号采集，再用 Windows 剪贴板序列号精确拦截自身写回
+        // （彻底解决 HTML/图片格式转换后 content_hash 变化造成的回环克隆）。
+        self.guard.wait_if_writeback_in_flight();
+        #[cfg(target_os = "windows")]
+        if let Some(seq) = super::guard::current_clipboard_sequence_number() {
+            if self.guard.should_skip_sequence(seq, record_internal_copy) {
+                return;
+            }
+        }
+
+        // 关闭「记录软件内复制」时，软件内原生 Ctrl+C 等操作同样直接跳过。
+        if !record_internal_copy && source::is_clipboard_origin_self() {
+            return;
+        }
+
+        // **先**抓前台应用：等异步入库再问，前台早就切回我们自己了。
+        // 顺序换不得：read_all 期间用户可能已经切走前台。
+        let source = source::detect_frontmost();
+
+        // 用户在偏好里勾选了「过滤此应用」时，本次复制整条直接丢弃——不读取、不入库、不 emit。
+        // 提前到读 payload 前判定，省掉无效的 OS 调用 + 图片解码开销。
+        if let Some(src) = &source {
+            let excluded = settings
+                .clipboard
+                .filters
+                .excluded_app_ids
+                .iter()
+                .any(|id| id == &src.id);
+            if excluded {
+                return;
+            }
+        }
+
+        // 同步读取 + 转换（含图片落盘）：拿到 content_hash 才能做非 Windows/竞态二级兜底判定。
         let payload = match read_with_retry(&CLIPBOARD_READ_RETRY_DELAYS, || {
             self.reader.read_with_capture(&settings.clipboard.capture)
         }) {
@@ -323,8 +527,11 @@ impl ClipboardHandler for ClipboardChangeHandler {
             }
         };
 
-        // 自身写回触发的变更：跳过入库，避免回环。
-        if self.guard.should_skip(&item.content_hash) {
+        // 自身写回触发的变更（跨平台哈希兜底）：跳过入库，避免回环。
+        if self
+            .guard
+            .should_skip_with_settings(&item.content_hash, record_internal_copy)
+        {
             return;
         }
 

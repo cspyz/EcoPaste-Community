@@ -13,8 +13,8 @@ use chrono::Utc;
 
 use super::detect::detect_text_sub_kind;
 use super::payload::{ClipboardPayload, TextPayload};
-use super::secrets::contains_secret;
-use super::storage::ImageStore;
+use super::secrets::contains_secret_with_custom;
+use super::storage::{compress_image_payload, ImageStore};
 use crate::core::Result;
 use crate::db::items::content_hash;
 use crate::db::models::{ClipboardItem, ClipboardKind, ClipboardSubKind, Platform};
@@ -200,7 +200,7 @@ pub fn build_item_with_settings(
     let mut is_sensitive = false;
     let draft = match payload {
         ClipboardPayload::Text(text) => {
-            if contains_secret(&text.text) {
+            if contains_secret_with_custom(&text.text, &sensitive.custom_patterns) {
                 if !sensitive.collect_secrets {
                     return Ok(None);
                 }
@@ -270,7 +270,21 @@ pub fn build_item_with_settings(
                 return Ok(None);
             }
 
-            let stored = store.store(image)?;
+            let threshold_bytes = usize::try_from(
+                u64::from(capture.compress_image_threshold_mb.max(1)) * 1024 * 1024,
+            )
+            .unwrap_or(usize::MAX);
+            let stored = if capture.compress_large_images && image.bytes.len() >= threshold_bytes {
+                match compress_image_payload(image, capture.compress_image_max_dimension) {
+                    Ok(compressed) => store.store(&compressed)?,
+                    Err(err) => {
+                        log::warn!("auto-compress clipboard image failed, keeping original: {err}");
+                        store.store(image)?
+                    }
+                }
+            } else {
+                store.store(image)?
+            };
             Some(Draft {
                 kind: ClipboardKind::Image,
                 sub_kind: None,
@@ -646,6 +660,7 @@ mod tests {
             &Sensitive {
                 collect_secrets: true,
                 redact_secrets: false,
+                custom_patterns: Vec::new(),
             },
             false,
         )
@@ -667,6 +682,7 @@ mod tests {
             &Sensitive {
                 collect_secrets: false,
                 redact_secrets: true,
+                custom_patterns: Vec::new(),
             },
             false,
         )
@@ -685,6 +701,7 @@ mod tests {
             &Sensitive {
                 collect_secrets: true,
                 redact_secrets: true,
+                custom_patterns: Vec::new(),
             },
             false,
         )
@@ -722,6 +739,7 @@ mod tests {
             &Sensitive {
                 collect_secrets: true,
                 redact_secrets: true,
+                custom_patterns: Vec::new(),
             },
             false,
         )

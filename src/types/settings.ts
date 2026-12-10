@@ -40,6 +40,8 @@ export type ItemAction =
   | "pastePath"
   | "copy"
   | "copyPlain"
+  | "viewImage"
+  | "ocrImage"
   | "openLink"
   | "sendEmail"
   | "reveal"
@@ -79,12 +81,36 @@ export interface General {
 export interface Appearance {
   theme: Theme;
   language: Language;
+  compactMode: boolean;
+  windowOpacity: number;
 }
 
 export interface Shortcuts {
   openClipboard: string;
   openPreference: string;
   winV: boolean;
+  pastePlainGlobal: string;
+  toggleListen: string;
+  pasteStackNext: string;
+}
+
+export interface AutoGroupRule {
+  id: string;
+  enabled: boolean;
+  name: string;
+  groupId: string;
+  kind: ClipboardCategory | null;
+  sourceAppId: string | null;
+  keyword: string | null;
+  isRegex: boolean;
+}
+
+export interface AutoBackupSettings {
+  enabled: boolean;
+  intervalDays: number;
+  targetDir: string;
+  maxKeep: number;
+  lastBackupAt: string | null;
 }
 
 export interface Content {
@@ -95,6 +121,7 @@ export interface Content {
   pastePlain: boolean;
   pasteFilesAsPath: boolean;
   showOriginalPreview: boolean;
+  exportUseNoteAsFilename: boolean;
   deleteConfirm: boolean;
   deleteFavoriteItems: boolean;
   deleteFavoriteConfirm: boolean;
@@ -122,12 +149,18 @@ export interface Capture {
   files: boolean;
   maxTextMb: number;
   maxImageMb: number;
+  ocrAutoIndex: boolean;
+  recordInternalCopy: boolean;
+  compressLargeImages: boolean;
+  compressImageThresholdMb: number;
+  compressImageMaxDimension: number;
   order: CaptureKind[];
 }
 
 export interface Sensitive {
   collectSecrets: boolean;
   redactSecrets: boolean;
+  customPatterns: string[];
 }
 
 export interface Retention {
@@ -154,6 +187,7 @@ export interface Window {
   selectGroupOnOpen: WindowOpenGroupSelection;
   lightweightMode: boolean;
   idleDestroySeconds: number;
+  edgeAutoHide: boolean;
 }
 
 export interface Preview {
@@ -194,6 +228,8 @@ export interface Clipboard {
   preview: Preview;
   feedback: Feedback;
   filters: Filters;
+  autoGroupRules: AutoGroupRule[];
+  autoBackup: AutoBackupSettings;
 }
 
 export interface Update {

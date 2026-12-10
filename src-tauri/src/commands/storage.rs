@@ -37,6 +37,24 @@ pub struct CleanCacheResult {
     pub storage_usage: StorageUsage,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageCleanupScan {
+    pub missing_files_count: usize,
+    pub large_images_count: usize,
+    pub large_images_total_bytes: u64,
+    pub orphan_files_count: usize,
+    pub orphan_files_total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompressImagesResult {
+    pub processed: usize,
+    pub compressed: usize,
+    pub saved_bytes: u64,
+}
+
 /// 当前数据目录位置及是否已切到自定义目录。
 pub type StorageLocation = crate::core::paths::StorageLocation;
 
@@ -579,6 +597,209 @@ fn dir_size(path: &Path) -> Result<u64> {
     }
 
     Ok(total)
+}
+
+fn is_all_paths_missing(content: &str) -> bool {
+    let mut has_any = false;
+    for raw in content.split('\n').map(str::trim).filter(|s| !s.is_empty()) {
+        has_any = true;
+        if Path::new(raw).exists() {
+            return false;
+        }
+    }
+    has_any
+}
+
+/// 扫描失效文件记录、大图与孤儿图片资源体积，供一键清理与瘦身展示。
+#[tauri::command]
+pub async fn scan_storage_cleanup_summary(
+    db: tauri::State<'_, DatabaseState>,
+    store: tauri::State<'_, crate::clipboard::ImageStore>,
+    large_image_threshold_mb: Option<u32>,
+) -> Result<StorageCleanupScan> {
+    let pool = db.pool().await;
+    let file_items = crate::db::items::list_all_file_items(&pool).await?;
+    let missing_files_count = file_items
+        .into_iter()
+        .filter(|row| !row.is_pinned && is_all_paths_missing(&row.content))
+        .count();
+
+    let min_bytes = i64::from(large_image_threshold_mb.unwrap_or(2).max(1)) * 1024 * 1024;
+    let large_images = crate::db::items::list_large_image_items(&pool, min_bytes).await?;
+    let large_images_count = large_images.len();
+    let large_images_total_bytes = large_images
+        .into_iter()
+        .map(|row| u64::try_from(row.size.max(0)).unwrap_or(0))
+        .sum();
+
+    let referenced = crate::db::items::list_all_image_file_names(&pool).await?;
+    let orphans = crate::clipboard::scan_orphan_image_files(store.inner(), &referenced);
+    let orphan_files_count = orphans.len();
+    let orphan_files_total_bytes = orphans.into_iter().map(|(_, size)| size).sum();
+
+    Ok(StorageCleanupScan {
+        missing_files_count,
+        large_images_count,
+        large_images_total_bytes,
+        orphan_files_count,
+        orphan_files_total_bytes,
+    })
+}
+
+/// 批量清理源路径已全部从磁盘消失的非置顶文件记录。
+#[tauri::command]
+pub async fn clean_missing_file_items(
+    app: AppHandle,
+    db: tauri::State<'_, DatabaseState>,
+) -> Result<u64> {
+    let pool = db.pool().await;
+    let file_items = crate::db::items::list_all_file_items(&pool).await?;
+    let missing_ids: Vec<String> = file_items
+        .into_iter()
+        .filter(|row| !row.is_pinned && is_all_paths_missing(&row.content))
+        .map(|row| row.id)
+        .collect();
+    if missing_ids.is_empty() {
+        return Ok(0);
+    }
+
+    let outcome = crate::db::items::delete_items(&pool, &missing_ids).await?;
+    if outcome.removed > 0 {
+        if let Err(err) = app.emit(
+            CLIPBOARD_UPDATED_EVENT,
+            serde_json::json!({ "cleanup": outcome.removed }),
+        ) {
+            log::warn!("emit cleanup event after cleaning missing files failed: {err}");
+        }
+    }
+    Ok(outcome.removed)
+}
+
+/// 清理 `clipboard-images/{origin,thumbnails}` 中不再被任何记录引用的孤儿 PNG 文件。
+#[tauri::command]
+pub async fn clean_orphan_image_files(
+    app: AppHandle,
+    db: tauri::State<'_, DatabaseState>,
+    store: tauri::State<'_, crate::clipboard::ImageStore>,
+) -> Result<CleanCacheResult> {
+    let pool = db.pool().await;
+    let referenced = crate::db::items::list_all_image_file_names(&pool).await?;
+    let orphans = crate::clipboard::scan_orphan_image_files(store.inner(), &referenced);
+
+    let mut removed_files = 0u64;
+    let mut removed_bytes = 0u64;
+    for (path, size) in orphans {
+        if fs::remove_file(&path).is_ok() {
+            removed_files += 1;
+            removed_bytes += size;
+            if let Some(parent) = path.parent() {
+                let _ = fs::remove_dir(parent);
+            }
+        }
+    }
+
+    Ok(CleanCacheResult {
+        removed_files,
+        removed_bytes,
+        storage_usage: get_storage_usage(app).await?,
+    })
+}
+
+/// 按体积阈值与最大边长批量无损/有损压缩库内大图并替换落盘原图。
+#[tauri::command]
+pub async fn compress_large_clipboard_images(
+    app: AppHandle,
+    db: tauri::State<'_, DatabaseState>,
+    store: tauri::State<'_, crate::clipboard::ImageStore>,
+    threshold_mb: Option<u32>,
+    max_dimension: Option<u32>,
+) -> Result<CompressImagesResult> {
+    let pool = db.pool().await;
+    let threshold = threshold_mb.unwrap_or(2).max(1);
+    let max_dim = max_dimension.unwrap_or(2560);
+    let min_bytes = i64::from(threshold) * 1024 * 1024;
+
+    let rows = crate::db::items::list_large_image_items(&pool, min_bytes).await?;
+    let processed = rows.len();
+    let mut compressed = 0usize;
+    let mut saved_bytes = 0u64;
+
+    for row in rows {
+        let origin = store.origin_path(&row.content);
+        if !origin.is_file() {
+            continue;
+        }
+        let store_clone = store.inner().clone();
+        let compressed_outcome = tauri::async_runtime::spawn_blocking(
+            move || -> Result<Option<(crate::clipboard::StoredImage, u64)>> {
+                let original = fs::read(&origin)
+                    .with_context(|| format!("failed to read large image {origin:?}"))?;
+                let (out_bytes, w, h) = crate::clipboard::compress_png_bytes(&original, max_dim)?;
+                if out_bytes.len() >= original.len() {
+                    return Ok(None);
+                }
+                let saved = (original.len() - out_bytes.len()) as u64;
+                let stored = store_clone.store(&crate::clipboard::ImagePayload {
+                    bytes: out_bytes,
+                    width: w,
+                    height: h,
+                })?;
+                Ok(Some((stored, saved)))
+            },
+        )
+        .await
+        .map_err(|err| anyhow::anyhow!("compress image task failed: {err}"))??;
+
+        let Some((stored, saved)) = compressed_outcome else {
+            continue;
+        };
+
+        let updated = crate::db::items::update_item_compressed_image(
+            &pool,
+            &row.id,
+            &stored.file_name,
+            stored.size,
+            stored.width,
+            stored.height,
+        )
+        .await?;
+        if !updated {
+            continue;
+        }
+
+        let _ = store.ensure_thumbnail(&stored.file_name);
+        if stored.file_name != row.content {
+            let still_used: Option<(String,)> = sqlx::query_as(
+                "SELECT id FROM clipboard_items WHERE kind = 'image' AND content = ? LIMIT 1",
+            )
+            .bind(&row.content)
+            .fetch_optional(&pool)
+            .await
+            .ok()
+            .flatten();
+            if still_used.is_none() {
+                let _ = store.remove(&row.content);
+            }
+        }
+
+        compressed += 1;
+        saved_bytes += saved;
+    }
+
+    if compressed > 0 {
+        if let Err(err) = app.emit(
+            CLIPBOARD_UPDATED_EVENT,
+            serde_json::json!({ "cleanup": compressed }),
+        ) {
+            log::warn!("emit cleanup event after batch image compression failed: {err}");
+        }
+    }
+
+    Ok(CompressImagesResult {
+        processed,
+        compressed,
+        saved_bytes,
+    })
 }
 
 #[cfg(test)]

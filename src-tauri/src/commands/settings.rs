@@ -51,7 +51,32 @@ pub async fn update_settings(app: AppHandle, patch: serde_json::Value) -> Result
         })
         .unwrap_or(false);
 
+    let touches_opacity = patch_obj
+        .and_then(|m| m.get("appearance"))
+        .and_then(|v| v.as_object())
+        .is_some_and(|a| a.contains_key("windowOpacity"));
+    let touches_edge_auto_hide = patch_obj
+        .and_then(|m| m.get("clipboard"))
+        .and_then(|v| v.as_object())
+        .and_then(|c| c.get("window"))
+        .and_then(|v| v.as_object())
+        .is_some_and(|w| w.contains_key("edgeAutoHide"));
+
     let next = app.state::<SettingsStore>().update(patch)?;
+
+    if touches_opacity {
+        if let Err(err) = window::apply_window_opacity(
+            &app,
+            window::CLIPBOARD_WINDOW_LABEL,
+            next.appearance.window_opacity,
+        ) {
+            log::warn!("apply clipboard window opacity failed: {err}");
+        }
+    }
+
+    if touches_edge_auto_hide && !next.clipboard.window.edge_auto_hide {
+        window::edge_hide::ensure_restored(&app);
+    }
 
     if touches_shortcuts {
         if let Err(err) = shortcut::apply(&app, &next.shortcuts) {
