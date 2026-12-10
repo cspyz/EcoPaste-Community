@@ -15,7 +15,7 @@ use tauri::AppHandle;
 use crate::core::{AppError, Result};
 
 use super::model::{
-    Language, Settings, WINDOW_OPEN_GROUP_PREFIX, WINDOW_OPEN_SELECTION_ALL,
+    Settings, WINDOW_OPEN_GROUP_PREFIX, WINDOW_OPEN_SELECTION_ALL,
     WINDOW_OPEN_SELECTION_PRESERVE,
 };
 
@@ -37,7 +37,7 @@ impl SettingsStore {
             Some(settings) => settings,
             None => {
                 // 真·首次启动：用系统 locale 推导默认语言并落盘，之后所有读取都走常规分支。
-                let settings = default_settings_with_system_locale();
+                let settings = default_settings();
                 if let Err(err) = write_atomic(&path, &settings) {
                     log::warn!("persist first-run settings failed: {err}");
                 }
@@ -58,7 +58,7 @@ impl SettingsStore {
 
     /// 恢复默认设置并落盘，返回新的完整快照。
     pub fn reset(&self) -> Result<Settings> {
-        let next = default_settings_with_system_locale();
+        let next = default_settings();
 
         let path = self.path();
         write_atomic(&path, &next)?;
@@ -115,7 +115,7 @@ impl SettingsStore {
         let current = match load_from_disk(&path) {
             Some(settings) => settings,
             None => {
-                let settings = default_settings_with_system_locale();
+                let settings = default_settings();
                 write_atomic(&path, &settings)?;
                 settings
             }
@@ -131,22 +131,14 @@ impl SettingsStore {
     }
 }
 
-/// 生成默认设置，并沿用首次启动的系统语言推导规则。
-fn default_settings_with_system_locale() -> Settings {
-    let mut settings = Settings::default();
-    if let Some(tag) = tauri_plugin_os::locale() {
-        settings.appearance.language = Language::from_system_locale(&tag);
-        log::info!(
-            "default settings language from locale {tag}: {:?}",
-            settings.appearance.language
-        );
-    }
-    settings
+/// 生成默认设置。界面语言固定为简体中文，不做系统 locale 推导。
+fn default_settings() -> Settings {
+    Settings::default()
 }
 
 /// 返回 `None` 表示主文件不存在（首次启动），调用方据此走「初始化默认」分支；
 /// 读取过程中遇到 IO/解析错误会打 warn，并返回 `Settings::default()` 包装在 `Some` 里——
-/// 这条路径表示「文件存在但坏了」，不要当成首次启动覆盖系统 locale。
+/// 这条路径表示「文件存在但坏了」，不要当成首次启动而重写默认配置。
 fn load_from_disk(path: &Path) -> Option<Settings> {
     if !path.exists() {
         return None;
