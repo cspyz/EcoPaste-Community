@@ -32,9 +32,17 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.96.0
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Verify macOS targets
+        shell: bash
+        run: |
+          rustup show active-toolchain
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          rustup target list --installed | tee /dev/stderr | grep -qx x86_64-apple-darwin
+          rustup target list --installed | grep -qx aarch64-apple-darwin
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
