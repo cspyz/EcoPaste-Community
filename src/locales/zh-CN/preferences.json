@@ -7,7 +7,7 @@
     "github": "GitHub",
     "legacyImportSuccess": "旧版数据导入完成",
     "legacyModalTitle": "迁移旧版数据",
-    "licenseNotice": "基于 Apache-2.0 协议开源，保留上游 EcoPaste 开源署名。",
+    "licenseNotice": "基于 Apache-2.0 协议开源，本地存储、数据完全由你掌控。",
     "migrateLegacy": "迁移旧版数据",
     "reopenOnboarding": "重开快速引导",
     "tagline": "轻量、私密、完全本地化的跨平台剪贴板效率工具"

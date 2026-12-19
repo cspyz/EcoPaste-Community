@@ -11,9 +11,15 @@ Upstream Project:
 - Derivative Modifications: Copyright 2026 cspyz
 
 Summary of Modifications in KlipKit v1.0.0:
-- Windows stability fixes (pinned-window Enter key navigation hook sync,
-  anti-loop / internal-copy suppression with user toggle, 0x0 window-state
-  recovery, modifier key release safety before Ctrl+V, and DirectComposition /
+- Independent brand identity, icon suite, and redesigned desktop UI architecture
+  (Lucide icon unification, semantic type badges on clipboard cards, inline
+  collapsible filter drawer, card-style Quick Control Center, 2-step quick
+  onboarding, Top-Nav + Bento Preferences Center, polished Update window, and
+  route-level lazy loading / vendor chunk splitting).
+- Windows stability & packaging enhancements (single-file portable `.exe` with
+  embedded tray icons, pinned-window Enter key navigation hook sync, anti-loop
+  / internal-copy suppression with user toggle, 0x0 window-state recovery,
+  modifier key release safety before Ctrl+V, and DirectComposition /
   virtual-list scroll smoothness).
 - Clipboard workflow enhancements (group export to local directory and Markdown /
   TXT, multi-select batch management, image stitching, two-item text diff viewer,
@@ -23,5 +29,4 @@ Summary of Modifications in KlipKit v1.0.0:
   scheduled auto-backups with storage maintenance).
 - Standalone Image Viewer upgrades (wheel zoom, rotate/flip, crop, lightweight
   annotations & irreversible mosaic, PNG/JPG/WebP export with quality slider,
-  Snipaste-style borderless pin mode, Windows OCR, and offline QR code scanning
-  / generation).
+  borderless pin mode, Windows OCR, and offline QR code scanning / generation).
