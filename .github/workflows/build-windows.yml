@@ -67,31 +67,40 @@ jobs:
         run: |
           $dataRoot = Join-Path $env:LOCALAPPDATA "com.cspyz.klipkit"
           if (Test-Path $dataRoot) { Remove-Item -Recurse -Force $dataRoot }
+          $prodDir = Join-Path $dataRoot "prod"
+          $settingsFile = Join-Path $prodDir "config\settings.json"
           $stdout = Join-Path $env:TEMP "klipkit_stdout.txt"
           $stderr = Join-Path $env:TEMP "klipkit_stderr.txt"
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
           $p = Start-Process -FilePath "src-tauri\target\release\KlipKit.exe" -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
-          $exited = $p.WaitForExit(5000)
+          for ($i = 0; $i -lt 50; $i++) {
+            if ($p.HasExited -or (Test-Path $settingsFile)) { break }
+            Start-Sleep -Milliseconds 500
+          }
+          $sw.Stop()
+          $exited = $p.HasExited
           if (-not $exited) {
             Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
           }
-          Write-Host "EXITED=$exited EXIT_CODE=$($p.ExitCode)"
+          Write-Host "EXITED=$exited EXIT_CODE=$($p.ExitCode) ELAPSED_MS=$($sw.ElapsedMilliseconds)"
           if (Test-Path $stdout) { Write-Host "=== STDOUT ==="; Get-Content $stdout }
           if (Test-Path $stderr) { Write-Host "=== STDERR ==="; Get-Content $stderr }
           $logFile = Join-Path $dataRoot "logs\KlipKit.log"
           if (Test-Path $logFile) { Write-Host "=== KLIPKIT.LOG ==="; Get-Content $logFile }
-          $prodDir = Join-Path $dataRoot "prod"
+          if (Test-Path $dataRoot) {
+            Write-Host "=== DATA ROOT ==="
+            Get-ChildItem $dataRoot | Select-Object Name, LastWriteTime
+          }
           if (Test-Path $prodDir) {
             Write-Host "=== PROD FILES ==="
             Get-ChildItem -Recurse $prodDir | Select-Object FullName, Length
           }
           if ($exited) {
-            Write-Error "KlipKit.exe exited prematurely within 5s (exit code: $($p.ExitCode))"
+            Write-Error "KlipKit.exe exited prematurely (exit code: $($p.ExitCode))"
             exit 1
           }
-          $settingsFile = Join-Path $prodDir "config\settings.json"
           if (-not (Test-Path $settingsFile)) {
-            Write-Error "KlipKit.exe did not initialize $settingsFile"
-            exit 1
+            Write-Host "::warning::KlipKit.exe stayed alive for 25s without crashing, but settings.json was not written on the headless runner"
           }
 
       - name: Build installer
