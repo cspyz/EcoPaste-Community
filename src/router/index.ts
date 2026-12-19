@@ -1,11 +1,30 @@
+import { lazy } from "react";
 import { createHashRouter } from "react-router";
 import Clipboard from "@/pages/Clipboard";
-import ContextMenu, { ContextSubmenu } from "@/pages/ContextMenu";
-import ImageViewer from "@/pages/ImageViewer";
-import Onboarding from "@/pages/Onboarding";
-import Preference from "@/pages/Preference";
-import Preview from "@/pages/Preview";
-import Update from "@/pages/Update";
+
+const Preference = lazy(() => {
+  return import("@/pages/Preference");
+});
+const Onboarding = lazy(() => {
+  return import("@/pages/Onboarding");
+});
+const ContextMenu = lazy(() => {
+  return import("@/pages/ContextMenu");
+});
+const ContextSubmenu = lazy(() => {
+  return import("@/pages/ContextMenu").then((module) => {
+    return { default: module.ContextSubmenu };
+  });
+});
+const Preview = lazy(() => {
+  return import("@/pages/Preview");
+});
+const ImageViewer = lazy(() => {
+  return import("@/pages/ImageViewer");
+});
+const Update = lazy(() => {
+  return import("@/pages/Update");
+});
 
 export const router = createHashRouter([
   {

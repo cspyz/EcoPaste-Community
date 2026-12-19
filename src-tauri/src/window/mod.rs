@@ -400,7 +400,7 @@ pub fn build_preference_window(app_handle: &AppHandle) -> Result<()> {
         PREFERENCE_WINDOW_LABEL,
         WebviewUrl::App("index.html/#/preference".into()),
     )
-    .title("KlipKit Preference")
+    .title("KlipKit · 设置")
     .inner_size(960.0, 600.0)
     .min_inner_size(960.0, 600.0)
     .center()
@@ -433,7 +433,7 @@ pub fn build_update_window(app_handle: &AppHandle) -> Result<()> {
         UPDATE_WINDOW_LABEL,
         WebviewUrl::App("index.html/#/update".into()),
     )
-    .title("KlipKit Update")
+    .title("KlipKit · 检查更新")
     .inner_size(520.0, 230.0)
     .min_inner_size(520.0, 230.0)
     .center()
@@ -472,7 +472,7 @@ pub fn build_onboarding_window(app_handle: &AppHandle) -> Result<()> {
         ONBOARDING_WINDOW_LABEL,
         WebviewUrl::App("index.html/#/onboarding".into()),
     )
-    .title("KlipKit Onboarding")
+    .title("KlipKit · 快速配置")
     .inner_size(900.0, 600.0)
     .center()
     .resizable(false)
@@ -507,7 +507,7 @@ pub fn build_image_viewer_window(app_handle: &AppHandle) -> Result<()> {
         IMAGE_VIEWER_WINDOW_LABEL,
         WebviewUrl::App("index.html/#/image-viewer".into()),
     )
-    .title("KlipKit Image Viewer")
+    .title("KlipKit · 图片查看器")
     .inner_size(920.0, 680.0)
     .min_inner_size(560.0, 440.0)
     .center()

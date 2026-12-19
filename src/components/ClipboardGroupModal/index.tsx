@@ -16,21 +16,21 @@ import type {
 import { cn } from "@/utils/cn";
 import ClipboardGroupIcon from "../ClipboardGroupIcon";
 
-const DEFAULT_GROUP_ICON = "i-lets-icons:folder";
+const DEFAULT_GROUP_ICON = "i-lucide:folder";
 
 const PRESET_GROUP_ICONS: ClipboardGroupIconValue[] = [
   DEFAULT_GROUP_ICON,
-  "i-lets-icons:star",
-  "i-lets-icons:book",
-  "i-lets-icons:bookmark",
-  "i-lets-icons:box",
-  "i-lets-icons:database",
-  "i-lets-icons:code",
-  "i-lets-icons:link",
-  "i-lets-icons:notebook",
-  "i-lets-icons:calendar",
-  "i-lets-icons:bell",
-  "i-lets-icons:setting-line",
+  "i-lucide:bookmark",
+  "i-lucide:book-open",
+  "i-lucide:tag",
+  "i-lucide:briefcase",
+  "i-lucide:database",
+  "i-lucide:code-2",
+  "i-lucide:link",
+  "i-lucide:terminal",
+  "i-lucide:calendar",
+  "i-lucide:bell",
+  "i-lucide:sliders-horizontal",
 ];
 
 type GroupModalMode = "create" | "edit";

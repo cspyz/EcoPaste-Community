@@ -1,3 +1,4 @@
+import { getVersion } from "@tauri-apps/api/app";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { useMount } from "ahooks";
 import { Button, Progress } from "antd";
@@ -14,7 +15,9 @@ import {
   type UpdateDownloadProgress,
   type UpdateMetadata,
 } from "@/commands";
+import KlipKitLogo from "@/components/KlipKitLogo";
 import { TAURI_EVENT } from "@/constants/events";
+import { GITHUB_URL } from "@/constants/urls";
 import { WINDOW_LABEL } from "@/constants/windows";
 import { useTauriListen } from "@/hooks/useTauriListen";
 import { log } from "@/utils/log";
@@ -36,9 +39,10 @@ interface WindowVisibilityPayload {
 }
 
 const PROGRESS_INDETERMINATE_PERCENT = 82;
+const RELEASES_URL = `${GITHUB_URL}/releases`;
 
 /**
- * 独立软件更新窗口。Rust updater 负责检查、签名校验和安装，React 只渲染状态。
+ * 独立软件更新窗口。Rust updater 负责检查、签名校验和安装，React 负责渲染状态与 GitHub Releases 兜底入口。
  */
 const Update: FC = () => {
   const { t } = useTranslation(["update", "common"]);
@@ -77,7 +81,7 @@ const Update: FC = () => {
     if (checkingRef.current) return;
 
     checkingRef.current = true;
-    setUpdateState("checking");
+    setState("checking");
     setErrorPhase("checking");
     setErrorMessage("");
     setUpdate(null);
@@ -87,11 +91,11 @@ const Update: FC = () => {
       const status = await checkForUpdates();
       setCurrentVersion(status.currentVersion);
       setUpdate(status.update);
-      setUpdateState(status.update ? "available" : "latest");
+      setState(status.update ? "available" : "latest");
     } catch (error) {
       log.warn("check for updates failed", error);
       setErrorPhase("checking");
-      setUpdateState("error");
+      setState("error");
       setErrorMessage(resolveUnknownError(error));
     } finally {
       checkingRef.current = false;
@@ -101,7 +105,7 @@ const Update: FC = () => {
   const downloadCurrentUpdate = async () => {
     if (!update) return;
 
-    setUpdateState("downloading");
+    setState("downloading");
     setErrorPhase("updating");
     setErrorMessage("");
     setProgress({ downloaded: 0, progress: 0, total: null });
@@ -109,7 +113,7 @@ const Update: FC = () => {
     try {
       const nextUpdate = await downloadUpdate(update.version);
       setUpdate(nextUpdate);
-      setUpdateState("downloaded");
+      setState("downloaded");
       setProgress({
         downloaded: progress.total ?? progress.downloaded,
         progress: 1,
@@ -118,7 +122,7 @@ const Update: FC = () => {
     } catch (error) {
       log.warn("download update failed", error);
       setErrorPhase("updating");
-      setUpdateState("error");
+      setState("error");
       setErrorMessage(resolveUnknownError(error));
     }
   };
@@ -131,7 +135,7 @@ const Update: FC = () => {
     } catch (error) {
       log.warn("install update failed", error);
       setErrorPhase("updating");
-      setUpdateState("error");
+      setState("error");
       setErrorMessage(resolveUnknownError(error));
     }
   };
@@ -142,10 +146,10 @@ const Update: FC = () => {
     try {
       const status = await skipUpdateVersion(update.version);
       setUpdate(status.update);
-      setUpdateState("latest");
+      setState("latest");
     } catch (error) {
       log.warn("skip update failed", error);
-      setUpdateState("error");
+      setState("error");
       setErrorMessage(resolveUnknownError(error));
     }
   };
@@ -164,11 +168,24 @@ const Update: FC = () => {
     }
   };
 
-  const setUpdateState = (nextState: UpdateViewState) => {
-    setState(nextState);
+  const openReleasesPage = async () => {
+    try {
+      await openExternalUrl(RELEASES_URL);
+    } catch (error) {
+      log.warn("open releases page failed", error);
+    }
   };
 
   useMount(async () => {
+    try {
+      const version = await getVersion();
+      setCurrentVersion((prev) => {
+        return prev || version;
+      });
+    } catch {
+      // ignore version lookup fallback error
+    }
+
     await checkUpdates();
   });
 
@@ -190,28 +207,31 @@ const Update: FC = () => {
   );
 
   return (
-    <div className="flex h-screen bg-ant-container text-ant-text">
-      <main className="flex min-h-0 flex-1 flex-col px-7 pt-12 pb-5">
-        <div className="grid min-h-0 grid-cols-[4.5rem_minmax(0,1fr)] gap-5">
-          <div className="flex justify-center">
-            <img
-              alt=""
-              className="size-14 shrink-0 rounded-3 object-contain shadow-sm"
-              src="/logo.png"
-            />
+    <div className="flex h-screen bg-ant-layout p-4 text-ant-text">
+      <main className="flex min-h-0 flex-1 flex-col rounded-3 border border-ant-border-secondary bg-ant-container p-5 shadow-2xs">
+        <div className="flex min-h-0 items-start gap-4">
+          <div className="shrink-0 pt-0.5">
+            <KlipKitLogo size={44} />
           </div>
 
-          <div className="min-w-0">
-            <h1 className="m-0 font-semibold text-ant-text text-base leading-snug">
-              {statusText}
-            </h1>
-            <p className="mt-2 mb-0 text-ant-secondary text-sm leading-5">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2">
+              <h1 className="m-0 truncate font-semibold text-ant-text text-base leading-snug">
+                {statusText}
+              </h1>
+              {currentVersion ? (
+                <span className="shrink-0 rounded-full bg-ant-fill-tertiary px-2 py-0.5 font-mono text-[11px] text-ant-secondary">
+                  v{currentVersion}
+                </span>
+              ) : null}
+            </div>
+            <p className="mt-1.5 mb-0 text-ant-secondary text-xs leading-relaxed">
               {description}
             </p>
 
             {showReleaseNotesLink ? (
               <Button
-                className="mt-1 h-auto p-0 text-sm"
+                className="mt-1 h-auto p-0 text-xs"
                 onClick={openReleaseNotes}
                 type="link"
               >
@@ -220,21 +240,21 @@ const Update: FC = () => {
             ) : null}
 
             {state === "error" && errorMessage ? (
-              <p className="mt-2 mb-0 text-ant-error text-sm leading-5">
+              <p className="mt-2 mb-0 line-clamp-2 rounded-1.5 bg-ant-error-bg/60 px-2.5 py-1.5 text-ant-error text-xs leading-relaxed">
                 {errorMessage}
               </p>
             ) : null}
 
             {showProgress ? (
-              <div className="mt-4">
+              <div className="mt-3">
                 <Progress
                   percent={progressPercent}
                   showInfo={false}
-                  size={["100%", 10]}
+                  size={["100%", 8]}
                   status={state === "checking" ? "active" : "normal"}
                 />
                 {progressLabel ? (
-                  <p className="mt-2 mb-0 text-ant-secondary text-xs">
+                  <p className="mt-1.5 mb-0 font-mono text-ant-secondary text-xs">
                     {progressLabel}
                   </p>
                 ) : null}
@@ -243,51 +263,63 @@ const Update: FC = () => {
           </div>
         </div>
 
-        <footer className="mt-auto flex shrink-0 items-center gap-3 pt-4">
+        <footer className="mt-auto flex shrink-0 items-center gap-2 border-ant-border-secondary/60 border-t pt-3.5">
           {state === "available" ? (
-            <Button onClick={skipCurrentVersion} shape="round">
+            <Button onClick={skipCurrentVersion} size="small">
               {t("update:actions.skip")}
+            </Button>
+          ) : null}
+
+          {state === "error" || state === "latest" ? (
+            <Button
+              icon={
+                <i
+                  aria-hidden="true"
+                  className="i-lucide:external-link text-xs!"
+                />
+              }
+              onClick={openReleasesPage}
+              size="small"
+              type="text"
+            >
+              {t("update:actions.openReleases")}
             </Button>
           ) : null}
 
           <span className="mr-auto" />
 
           {state === "available" ? (
-            <Button onClick={closeWindow} shape="round">
+            <Button onClick={closeWindow} size="small">
               {t("update:actions.later")}
             </Button>
           ) : null}
 
           {state === "checking" || state === "downloading" ? (
-            <Button onClick={closeWindow} shape="round">
+            <Button onClick={closeWindow} size="small">
               {t("update:actions.cancel")}
             </Button>
           ) : null}
 
           {state === "idle" || state === "error" ? (
-            <Button onClick={checkUpdates} shape="round">
+            <Button onClick={checkUpdates} size="small">
               {t("update:actions.checkAgain")}
             </Button>
           ) : null}
 
           {state === "latest" || state === "error" ? (
-            <Button onClick={closeWindow} shape="round" type="primary">
+            <Button onClick={closeWindow} size="small" type="primary">
               {t("update:actions.ok")}
             </Button>
           ) : null}
 
           {state === "available" ? (
-            <Button
-              onClick={downloadCurrentUpdate}
-              shape="round"
-              type="primary"
-            >
+            <Button onClick={downloadCurrentUpdate} size="small" type="primary">
               {t("update:actions.download")}
             </Button>
           ) : null}
 
           {state === "downloaded" ? (
-            <Button onClick={installCurrentUpdate} shape="round" type="primary">
+            <Button onClick={installCurrentUpdate} size="small" type="primary">
               {t("update:actions.install")}
             </Button>
           ) : null}
@@ -362,7 +394,7 @@ function resolveProgressPercent(
 function resolveReleaseNotesUrl(version: string) {
   const tag = version.startsWith("v") ? version : `v${version}`;
 
-  return `https://github.com/cspyz/KlipKit/releases/tag/${tag}`;
+  return `${GITHUB_URL}/releases/tag/${tag}`;
 }
 
 function formatBytes(value: number) {

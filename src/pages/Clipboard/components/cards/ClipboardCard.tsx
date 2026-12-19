@@ -120,7 +120,7 @@ const ClipboardCard: FC<ClipboardCardProps> = (props) => {
     gridMode,
   );
   const showSensitiveIndicator = item.isSensitive && item.kind === "text";
-  const showStatusIndicators = item.isPinned || showSensitiveIndicator;
+  const typeBadge = resolveTypeBadge(typeKey, showSensitiveIndicator);
   const cardHighlighted = selectionMode ? isChecked : Boolean(isSelected);
   const showHoverCheckbox =
     !selectionMode && hovered && !isLinkActive && Boolean(onToggleCheck);
@@ -268,11 +268,13 @@ const ClipboardCard: FC<ClipboardCardProps> = (props) => {
     <div
       aria-selected={cardHighlighted}
       className={cn(
-        "relative flex flex-col overflow-hidden rounded-2.5 border border-ant-border-secondary bg-ant-container shadow-xs transition-colors duration-100 ease-out hover:border-ant-primary/40 motion-reduce:transition-none",
-        compact ? "gap-0.5 py-1.5 pr-2 pl-2.5" : "gap-1 py-2 pr-2.5 pl-3",
+        "relative flex flex-col overflow-hidden rounded-3 border border-ant-border-secondary bg-ant-container shadow-2xs transition-all duration-120 ease-out hover:border-ant-primary/40 hover:shadow-xs motion-reduce:transition-none",
+        compact ? "gap-1 py-1.5 pr-2.5 pl-3" : "gap-1.5 py-2.5 pr-3 pl-3.5",
         {
-          "border-ant-primary/35": item.isPinned && !cardHighlighted,
-          "border-ant-primary/70": cardHighlighted,
+          "border-ant-primary bg-ant-primary-bg/30 ring-1 ring-ant-primary/15":
+            cardHighlighted,
+          "border-ant-primary/35 bg-ant-primary-bg/20":
+            item.isPinned && !cardHighlighted,
           "h-full": gridMode,
         },
       )}
@@ -292,14 +294,33 @@ const ClipboardCard: FC<ClipboardCardProps> = (props) => {
       {cardHighlighted ? (
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute top-1.5 bottom-1.5 left-0 w-0.75 rounded-r bg-ant-primary"
+          className="pointer-events-none absolute top-2 bottom-2 left-1 w-0.75 rounded-full bg-ant-primary"
         />
       ) : null}
-      <div className="flex items-center justify-between text-ant-secondary text-xs">
-        <div className="flex min-w-0 items-center gap-1 overflow-hidden">
+      <div className="flex items-center justify-between gap-2 text-ant-secondary text-xs">
+        <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
           {renderLeadingIcon()}
 
-          <span className="truncate">{typeLabel}</span>
+          <span
+            className={cn(
+              "inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 font-medium text-[11px] leading-none",
+              typeBadge.badgeClass,
+            )}
+          >
+            {typeKey === "color" && item.colorPreview ? (
+              <span
+                aria-hidden="true"
+                className="size-2 shrink-0 rounded-full ring-1 ring-ant-border"
+                style={{ backgroundColor: item.colorPreview }}
+              />
+            ) : (
+              <i
+                aria-hidden="true"
+                className={cn(typeBadge.icon, "text-[11px]!")}
+              />
+            )}
+            <span className="truncate">{typeLabel}</span>
+          </span>
 
           {showSensitiveIndicator && (hovered || revealedText !== null) ? (
             <Tooltip
@@ -338,7 +359,7 @@ const ClipboardCard: FC<ClipboardCardProps> = (props) => {
 
           {groupRecord ? (
             <span
-              className="inline-flex max-w-28 shrink-0 items-center gap-1 rounded-1 bg-ant-fill-tertiary px-1.5 py-0.5 text-[11px] text-ant-secondary"
+              className="inline-flex max-w-28 shrink-0 items-center gap-1 rounded-full bg-ant-fill-tertiary px-1.5 py-0.5 text-[11px] text-ant-secondary leading-none"
               title={groupRecord.name}
             >
               <ClipboardGroupIcon
@@ -351,13 +372,35 @@ const ClipboardCard: FC<ClipboardCardProps> = (props) => {
           ) : null}
         </div>
 
-        <ClipboardQuickActions
-          item={item}
-          labels={quickActionLabels}
-          onQuickAction={onQuickAction}
-          quickActions={quickActions}
-          visible={!selectionMode && hovered}
-        />
+        <div className="flex shrink-0 items-center gap-1.5">
+          {!hovered || selectionMode ? (
+            <div className="flex items-center gap-1 text-[11px] text-ant-tertiary">
+              {item.isPinned ? (
+                <i
+                  aria-hidden="true"
+                  className="i-lucide:pin text-ant-primary text-xs!"
+                />
+              ) : null}
+              {item.isFavorite ? (
+                <i
+                  aria-hidden="true"
+                  className="i-lucide:bookmark text-ant-warning text-xs!"
+                />
+              ) : null}
+              {item.displayCreatedAt ? (
+                <span className="tabular-nums">{item.displayCreatedAt}</span>
+              ) : null}
+            </div>
+          ) : null}
+
+          <ClipboardQuickActions
+            item={item}
+            labels={quickActionLabels}
+            onQuickAction={onQuickAction}
+            quickActions={quickActions}
+            visible={!selectionMode && hovered}
+          />
+        </div>
       </div>
 
       {item.note ? (
@@ -370,27 +413,60 @@ const ClipboardCard: FC<ClipboardCardProps> = (props) => {
       ) : (
         body
       )}
-      {showStatusIndicators
-        ? renderStatusIndicators(item.isPinned, showSensitiveIndicator)
-        : null}
     </div>
   );
 };
 
 /**
- * 渲染卡片右下角的状态水印；仅表达状态，不参与交互。
+ * 按条目类型和敏感状态解析卡片头部语义徽章样式。
  */
-function renderStatusIndicators(isPinned: boolean, isSensitive: boolean) {
-  return (
-    <div className="pointer-events-none absolute right-2 bottom-2 flex items-end gap-1 text-ant-quaternary">
-      {isPinned ? (
-        <i aria-hidden="true" className="i-ph:push-pin-bold size-5" />
-      ) : null}
-      {isSensitive ? (
-        <i aria-hidden="true" className="i-lucide:key-round size-5" />
-      ) : null}
-    </div>
-  );
+function resolveTypeBadge(typeKey: string, isSensitive: boolean) {
+  if (isSensitive) {
+    return {
+      badgeClass: "bg-ant-warning-bg text-ant-warning",
+      icon: "i-lucide:shield-alert",
+    };
+  }
+
+  switch (typeKey) {
+    case "url":
+      return {
+        badgeClass: "bg-ant-primary-bg text-ant-primary",
+        icon: "i-lucide:link",
+      };
+    case "email":
+      return {
+        badgeClass: "bg-ant-primary-bg text-ant-primary",
+        icon: "i-lucide:mail",
+      };
+    case "color":
+      return {
+        badgeClass: "bg-ant-fill-tertiary text-ant-text",
+        icon: "i-lucide:palette",
+      };
+    case "image":
+      return {
+        badgeClass: "bg-ant-success-bg text-ant-success",
+        icon: "i-lucide:image",
+      };
+    case "files":
+    case "path":
+      return {
+        badgeClass: "bg-ant-info-bg text-ant-info",
+        icon: "i-lucide:folder-open",
+      };
+    case "html":
+    case "rtf":
+      return {
+        badgeClass: "bg-ant-primary-bg text-ant-primary",
+        icon: "i-lucide:code-2",
+      };
+    default:
+      return {
+        badgeClass: "bg-ant-fill-tertiary text-ant-secondary",
+        icon: "i-lucide:align-left",
+      };
+  }
 }
 
 const renderBody = (

@@ -1171,7 +1171,7 @@ const TAB_LAYOUT: ReadonlyArray<{
   {
     icon: "i-lucide:hard-drive",
     id: "storage",
-    sectionIds: ["localData", "backup", "updates", "diagnostics", "about"],
+    sectionIds: ["localData", "backup", "updates", "diagnostics"],
   },
 ];
 

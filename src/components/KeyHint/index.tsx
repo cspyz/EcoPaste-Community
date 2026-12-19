@@ -10,8 +10,8 @@ interface KeyHintProps {
    */
   className?: string;
   /**
-   * 默认展示的 UnoCSS 图标类名（如 "i-lets-icons:pin"），存在时优先于 children 渲染，
-   * 默认尺寸 text-base，需要其它尺寸时拼到类名里（如 "i-lets-icons:pin text-xl"）。
+   * 默认展示的 UnoCSS 图标类名（如 "i-lucide:pin"），存在时优先于 children 渲染，
+   * 默认尺寸 text-base，需要其它尺寸时拼到类名里（如 "i-lucide:pin text-xl"）。
    */
   iconName?: string;
   /**

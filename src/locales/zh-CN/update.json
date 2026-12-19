@@ -6,6 +6,7 @@
     "install": "安装并重新启动",
     "later": "稍后提醒我",
     "ok": "好",
+    "openReleases": "前往 Releases",
     "releaseNotes": "查看更新日志",
     "skip": "跳过这个版本"
   },
