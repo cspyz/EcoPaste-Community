@@ -61,6 +61,39 @@ jobs:
         if: steps.mode.outputs.value == 'portable'
         run: pnpm tauri build --no-bundle
 
+      - name: Smoke test portable exe
+        if: steps.mode.outputs.value == 'portable'
+        shell: pwsh
+        run: |
+          $dataRoot = Join-Path $env:LOCALAPPDATA "com.cspyz.klipkit"
+          if (Test-Path $dataRoot) { Remove-Item -Recurse -Force $dataRoot }
+          $stdout = Join-Path $env:TEMP "klipkit_stdout.txt"
+          $stderr = Join-Path $env:TEMP "klipkit_stderr.txt"
+          $p = Start-Process -FilePath "src-tauri\target\release\KlipKit.exe" -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+          $exited = $p.WaitForExit(5000)
+          if (-not $exited) {
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          }
+          Write-Host "EXITED=$exited EXIT_CODE=$($p.ExitCode)"
+          if (Test-Path $stdout) { Write-Host "=== STDOUT ==="; Get-Content $stdout }
+          if (Test-Path $stderr) { Write-Host "=== STDERR ==="; Get-Content $stderr }
+          $logFile = Join-Path $dataRoot "logs\KlipKit.log"
+          if (Test-Path $logFile) { Write-Host "=== KLIPKIT.LOG ==="; Get-Content $logFile }
+          $prodDir = Join-Path $dataRoot "prod"
+          if (Test-Path $prodDir) {
+            Write-Host "=== PROD FILES ==="
+            Get-ChildItem -Recurse $prodDir | Select-Object FullName, Length
+          }
+          if ($exited) {
+            Write-Error "KlipKit.exe exited prematurely within 5s (exit code: $($p.ExitCode))"
+            exit 1
+          }
+          $settingsFile = Join-Path $prodDir "config\settings.json"
+          if (-not (Test-Path $settingsFile)) {
+            Write-Error "KlipKit.exe did not initialize $settingsFile"
+            exit 1
+          }
+
       - name: Build installer
         if: steps.mode.outputs.value != 'portable'
         run: pnpm tauri build --bundles ${{ steps.mode.outputs.value }}

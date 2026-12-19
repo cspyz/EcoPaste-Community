@@ -89,7 +89,7 @@ pub fn run() {
         _ => tauri_plugin_updater::Builder::new().build(),
     };
 
-    builder
+    let build_result = builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(updater_plugin)
@@ -341,9 +341,18 @@ pub fn run() {
                 }
             }
         })
-        .build(tauri::generate_context!())
-        .expect("error while running tauri application")
-        .run(|app_handle, event| {
+        .build(tauri::generate_context!());
+
+    let app = match build_result {
+        Ok(app) => app,
+        Err(err) => {
+            log::error!("error while building tauri application: {err:?}");
+            eprintln!("error while building tauri application: {err:?}");
+            panic!("error while building tauri application: {err:?}");
+        }
+    };
+
+    app.run(|app_handle, event| {
             // macOS 冷启动文件关联：`RunEvent::Ready` 早于系统投递的 `Opened`（多数情况），
             // 但二者顺序不保证。两端都经 backup 模块的就绪闸协调，谁先到都不会在未就绪时建窗。
             #[cfg(target_os = "macos")]

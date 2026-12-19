@@ -75,6 +75,7 @@
       "endpoints": [
         "https://github.com/cspyz/KlipKit/releases/latest/download/latest.json"
       ],
+      "pubkey": "",
       "windows": {
         "installMode": "passive"
       }
