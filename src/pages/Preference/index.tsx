@@ -24,12 +24,12 @@ import { useTauriListen } from "@/hooks/useTauriListen";
 import { settingsState } from "@/stores/settings";
 import { preloadSourceApps, reloadSourceApps } from "@/stores/sourceApps";
 import type { Settings } from "@/types/settings";
-import { cn } from "@/utils/cn";
 import { log } from "@/utils/log";
 import BackupImportModal from "./components/BackupImportModal";
-import PreferenceHeader from "./components/PreferenceHeader";
+import PreferenceAboutBrandCard from "./components/PreferenceAboutBrandCard";
+import PreferenceBentoOverview from "./components/PreferenceBentoOverview";
 import PreferenceSection from "./components/PreferenceSection";
-import PreferenceSidebar from "./components/PreferenceSidebar";
+import PreferenceTopNav from "./components/PreferenceTopNav";
 import { preferenceTabs } from "./config/preferenceSchema";
 import {
   commitSettingChange,
@@ -65,7 +65,7 @@ interface AppMetadata {
 }
 
 /**
- * KlipKit 偏好设置：以用户心智组织设置，而非代码模块。
+ * KlipKit 偏好设置（架构 1）：顶部横向胶囊导航 + 概览 Bento 仪表盘 + 分组卡片单列滚动。
  */
 const Preference: FC = () => {
   const { t } = useTranslation("preferences");
@@ -73,8 +73,7 @@ const Preference: FC = () => {
   const shouldReduceMotion = useReducedMotion();
   const reduceMotion = shouldReduceMotion === true;
   const contentRef = useRef<HTMLDivElement | null>(null);
-  const [activeTabId, setActiveTabId] = useState<PreferenceTabId>("record");
-  const [activeSectionId, setActiveSectionId] = useState("capture");
+  const [activeTabId, setActiveTabId] = useState<PreferenceTabId>("overview");
   const [searchQuery, setSearchQuery] = useState("");
   const [highlightTarget, setHighlightTarget] =
     useState<PreferenceHighlightTarget | null>(null);
@@ -97,52 +96,30 @@ const Preference: FC = () => {
   const searchResults = useMemo(() => {
     return searchPreferenceSettings(searchQuery, t);
   }, [searchQuery, t]);
-  const totalSettings = activeTab.sections.reduce((total, section) => {
-    return total + section.settings.length;
-  }, 0);
-  const activeSection =
-    activeTab.sections.find((section) => {
-      return section.id === activeSectionId;
-    }) ?? activeTab.sections[0];
-  const isSourceSection = activeSection?.id === "source";
 
   const handleSearchChange = (event: ChangeEvent<HTMLInputElement>) => {
     setSearchQuery(event.target.value);
   };
 
   const handleTabSelect = (nextTabId: PreferenceTabId) => {
-    const nextTab =
-      preferenceTabs.find((tab) => {
-        return tab.id === nextTabId;
-      }) ?? preferenceTabs[0];
-    const nextSectionId = nextTab.sections[0]?.id ?? "";
-
     setActiveTabId(nextTabId);
-    setActiveSectionId(nextSectionId);
-    resetContentScroll(contentRef.current);
-  };
-
-  const handleSectionSelect = (sectionId: string) => {
-    setActiveSectionId(sectionId);
     resetContentScroll(contentRef.current);
   };
 
   const handlePickSearchResult = (result: PreferenceSearchResult) => {
     setActiveTabId(result.tab.id);
-    setActiveSectionId(result.section.id);
     setSearchQuery("");
     highlightSetting(result.setting.id);
   };
 
   /**
-   * 切换到指定设置项所属分类，并触发滚动高亮。
+   * 切换到指定设置项所属标签页，并触发滚动高亮。
    */
   const highlightSetting = (settingId: string) => {
-    const target = findPreferenceSetting(settingId);
+    const target = findPreferenceSettingWithTab(settingId);
     if (!target) return;
 
     setActiveTabId(target.tab.id);
-    setActiveSectionId(target.section.id);
     setSearchQuery("");
     setHighlightTarget((currentTarget) => {
       return {
@@ -169,32 +146,15 @@ const Preference: FC = () => {
     }
   };
 
-  const highlightBackupImport = () => {
-    setActiveTabId("data");
-    setActiveSectionId("backup");
-    setHighlightTarget((currentTarget) => {
-      return {
-        settingId: "backup.importHistory",
-        token: (currentTarget?.token ?? 0) + 1,
-      };
-    });
-  };
-
   const handleBackupReceived = (payload: BackupReceivedPayload) => {
-    highlightBackupImport();
+    highlightSetting("backup.importHistory");
     setBackupImportTarget(payload);
   };
 
-  /**
-   * 关闭备份导入弹窗并丢弃当前接收的文件路径。
-   */
   const closeBackupImportModal = () => {
     setBackupImportTarget(null);
   };
 
-  /**
-   * 导入完成后刷新存储占用。
-   */
   const handleBackupImported = (_result: ImportHistoryBackupResult) => {
     closeBackupImportModal();
     void initializeStorageUsage();
@@ -228,9 +188,6 @@ const Preference: FC = () => {
     }
   };
 
-  /**
-   * 加载当前环境数据目录的递归占用，用于侧栏低频状态展示。
-   */
   const initializeStorageUsage = async () => {
     setStorageState("loading");
 
@@ -249,9 +206,6 @@ const Preference: FC = () => {
     }
   };
 
-  /**
-   * 从 Tauri 应用元信息读取展示名称和版本，避免前端手写包信息。
-   */
   const initializeAppMetadata = async () => {
     try {
       const [name, version] = await Promise.all([getName(), getVersion()]);
@@ -267,7 +221,6 @@ const Preference: FC = () => {
     void initializeAppMetadata();
     void preloadSourceApps();
 
-    // 窗口空闲销毁后重建时，备份接收 / 定位高亮事件已无法 push 给刚挂载的前端，改为主动拉取暂存值。
     const pendingBackup = await takePendingBackup();
 
     if (pendingBackup) {
@@ -329,10 +282,10 @@ const Preference: FC = () => {
   }, [highlightTarget, reduceMotion]);
 
   useEffect(() => {
-    if (!isSourceSection) return;
+    if (activeTabId !== "capture") return;
 
     void reloadSourceApps();
-  }, [isSourceSection]);
+  }, [activeTabId]);
 
   if (!activeTab) return null;
 
@@ -340,67 +293,81 @@ const Preference: FC = () => {
     <div className="h-screen overflow-hidden bg-ant-layout text-ant-text">
       <motion.div
         animate={{ opacity: 1, y: 0 }}
-        className="flex h-full overflow-hidden bg-ant-layout"
+        className="flex h-full flex-col overflow-hidden bg-ant-layout"
         data-tauri-drag-region
         initial={{ opacity: 0, y: reduceMotion ? 0 : 6 }}
         transition={{ duration: reduceMotion ? 0 : 0.18, ease: "easeOut" }}
       >
-        <PreferenceSidebar
+        <PreferenceTopNav
           activeTabId={activeTabId}
           appName={appMetadata.name}
           appVersion={appMetadata.version}
+          onPickSearchResult={handlePickSearchResult}
+          onSearchChange={handleSearchChange}
           onTabSelect={handleTabSelect}
-          storageState={storageState}
-          storageUsage={storageUsage}
+          searchQuery={searchQuery}
+          searchResults={searchResults}
+          shouldReduceMotion={reduceMotion}
         />
 
-        <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-ant-layout">
-          <PreferenceHeader
-            activeSectionId={activeSectionId}
-            activeTab={activeTab}
-            onPickSearchResult={handlePickSearchResult}
-            onSearchChange={handleSearchChange}
-            onSectionSelect={handleSectionSelect}
-            searchQuery={searchQuery}
-            searchResults={searchResults}
-            shouldReduceMotion={reduceMotion}
-            totalSettings={totalSettings}
-          />
-
+        <main className="flex min-h-0 flex-1 flex-col overflow-hidden bg-ant-layout">
           <ScrollArea
             className="min-h-0 flex-1"
-            contentClassName="p-6"
+            contentClassName="px-6 py-5"
             data-tauri-drag-region
             ref={contentRef}
           >
             <AnimatePresence mode="wait">
-              {activeSection ? (
-                <motion.div
-                  animate={{ opacity: 1 }}
-                  className={cn(
-                    "flex flex-col",
-                    isSourceSection ? "h-full max-w-none" : "max-w-228",
-                  )}
-                  exit={{ opacity: 0 }}
-                  initial={{ opacity: 0 }}
-                  key={`${activeTabId}-${activeSection.id}`}
-                  transition={{
-                    duration: reduceMotion ? 0 : 0.12,
-                    ease: "easeOut",
-                  }}
-                >
-                  <PreferenceSection
-                    highlightedSettingId={highlightTarget?.settingId ?? null}
-                    highlightToken={highlightTarget?.token ?? 0}
-                    onActionComplete={handleActionComplete}
+              <motion.div
+                animate={{ opacity: 1 }}
+                className="mx-auto flex max-w-250 flex-col gap-5 pb-6"
+                exit={{ opacity: 0 }}
+                initial={{ opacity: 0 }}
+                key={activeTabId}
+                transition={{
+                  duration: reduceMotion ? 0 : 0.12,
+                  ease: "easeOut",
+                }}
+              >
+                {activeTabId === "overview" ? (
+                  <PreferenceBentoOverview
                     onChange={handleSettingChange}
-                    section={activeSection}
+                    onNavigateTab={handleTabSelect}
+                    onStorageMutated={() => {
+                      void initializeStorageUsage();
+                    }}
                     settings={settings}
-                    shouldReduceMotion={reduceMotion}
-                    storageLocation={storageLocation}
+                    storageState={storageState}
+                    storageUsage={storageUsage}
                   />
-                </motion.div>
-              ) : null}
+                ) : null}
+
+                {activeTabId === "storage" ? (
+                  <PreferenceAboutBrandCard
+                    appName={appMetadata.name}
+                    appVersion={appMetadata.version}
+                    onStorageMutated={() => {
+                      void initializeStorageUsage();
+                    }}
+                  />
+                ) : null}
+
+                {activeTab.sections.map((section) => {
+                  return (
+                    <PreferenceSection
+                      highlightedSettingId={highlightTarget?.settingId ?? null}
+                      highlightToken={highlightTarget?.token ?? 0}
+                      key={section.id}
+                      onActionComplete={handleActionComplete}
+                      onChange={handleSettingChange}
+                      section={section}
+                      settings={settings}
+                      shouldReduceMotion={reduceMotion}
+                      storageLocation={storageLocation}
+                    />
+                  );
+                })}
+              </motion.div>
             </AnimatePresence>
           </ScrollArea>
         </main>
@@ -417,9 +384,9 @@ const Preference: FC = () => {
 };
 
 /**
- * 从完整偏好设置 schema 中找到指定设置项及其所属层级。
+ * 从完整偏好设置 schema 中找到指定设置项及其所属标签页。
  */
-function findPreferenceSetting(settingId: string) {
+function findPreferenceSettingWithTab(settingId: string) {
   for (const tab of preferenceTabs) {
     for (const section of tab.sections) {
       const setting = section.settings.find((item) => {

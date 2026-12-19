@@ -32,11 +32,9 @@ const Onboarding: FC = () => {
   const StepComponent = currentStep.component;
   const isFirstStep = activeIndex === 0;
   const isLastStep = activeIndex === LAST_STEP_INDEX;
-  const nextText = isFirstStep
-    ? t("actions.start")
-    : isLastStep
-      ? t("actions.finish")
-      : t("actions.next");
+  const nextText = isLastStep
+    ? t("actions.finishKlipKit")
+    : t("actions.nextToReady");
 
   const moveToStep = async (nextIndex: number) => {
     const normalizedIndex = clampStepIndex(nextIndex);
@@ -106,6 +104,7 @@ const Onboarding: FC = () => {
       activeIndex={activeIndex}
       activeStepId={currentStep.id}
       direction={transitionDirection}
+      onStepSelect={moveToStep}
       steps={ONBOARDING_STEPS}
     >
       <StepComponent

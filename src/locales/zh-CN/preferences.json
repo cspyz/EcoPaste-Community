@@ -2,6 +2,16 @@
   "about": {
     "checkUpdates": "检查更新"
   },
+  "aboutCard": {
+    "checkUpdates": "检查更新",
+    "github": "GitHub",
+    "legacyImportSuccess": "旧版数据导入完成",
+    "legacyModalTitle": "迁移旧版数据",
+    "licenseNotice": "基于 Apache-2.0 协议开源，保留上游 EcoPaste 开源署名。",
+    "migrateLegacy": "迁移旧版数据",
+    "reopenOnboarding": "重开快速引导",
+    "tagline": "轻量、私密、完全本地化的跨平台剪贴板效率工具"
+  },
   "autoBackup": {
     "backupCreated": "已生成自动备份：{{path}}",
     "changeDir": "更改目录",
@@ -79,6 +89,33 @@
     "received": {
       "encrypted": "已识别加密备份。导入时需要输入备份密码。",
       "plain": "已识别明文备份。"
+    }
+  },
+  "bento": {
+    "backup": {
+      "disabled": "未开启",
+      "enabled": "自动备份中",
+      "formatLabel": "加密备份格式",
+      "runNow": "立即备份",
+      "shortcutJump": "快捷键",
+      "shortcutLabel": "唤起快捷键",
+      "themeJump": "外观",
+      "title": "备份与快捷入口"
+    },
+    "storage": {
+      "config": "配置",
+      "database": "数据库",
+      "maintenance": "存储维护",
+      "manageAll": "目录与备份",
+      "resources": "图片/资源",
+      "title": "本地存储健康"
+    },
+    "toggles": {
+      "autoStart": "开机自动启动",
+      "compactMode": "紧凑卡片模式",
+      "pastePlain": "默认纯文本粘贴",
+      "redactSecrets": "敏感内容脱敏",
+      "title": "常用快捷开关"
     }
   },
   "schema": {
@@ -764,26 +801,20 @@
       }
     },
     "tabs": {
-      "about": {
-        "title": "关于"
+      "appearance": {
+        "title": "外观与体验"
       },
-      "data": {
-        "title": "数据"
+      "capture": {
+        "title": "采集与历史"
       },
-      "organize": {
-        "title": "历史"
-      },
-      "record": {
-        "title": "采集"
-      },
-      "reuse": {
-        "title": "操作"
+      "overview": {
+        "title": "概览与常规"
       },
       "shortcuts": {
         "title": "快捷键"
       },
-      "workflow": {
-        "title": "界面"
+      "storage": {
+        "title": "存储与关于"
       }
     }
   },
@@ -825,5 +856,8 @@
     "orphansCleaned": "已清理 {{count}} 个孤立文件，释放 {{size}}",
     "orphanTitle": "孤立图片资产",
     "rescan": "重新扫描"
+  },
+  "topNav": {
+    "ariaLabel": "偏好设置主导航"
   }
 }

@@ -19,6 +19,7 @@ import {
   listClipboardGroups,
   openPreferenceWithHighlight,
   saveClipboardGroupToLocal,
+  setClipboardWindowPinned,
   showWindow,
   updateClipboardGroup,
 } from "@/commands";
@@ -84,19 +85,19 @@ interface GroupSeparatorProps {
 }
 
 const RANGE_GROUP_OPTIONS: RangeGroupOption[] = [
-  { icon: "i-lets-icons:widget", labelKey: "groups.all", value: "all" },
+  { icon: "i-lucide:layers", labelKey: "groups.all", value: "all" },
   {
-    icon: "i-lets-icons:star",
+    icon: "i-lucide:bookmark",
     labelKey: "groups.favorite",
     value: "favorite",
   },
 ];
 
 const CATEGORY_GROUP_OPTIONS: CategoryGroupOption[] = [
-  { icon: "i-lets-icons:file-dock", labelKey: "groups.text", value: "text" },
-  { icon: "i-lets-icons:img-box", labelKey: "groups.image", value: "image" },
+  { icon: "i-lucide:align-left", labelKey: "groups.text", value: "text" },
+  { icon: "i-lucide:image", labelKey: "groups.image", value: "image" },
   {
-    icon: "i-lets-icons:folder-file-alt",
+    icon: "i-lucide:folder-open",
     labelKey: "groups.files",
     value: "files",
   },
@@ -130,7 +131,8 @@ const GROUP_SEPARATOR_MARGIN = 4;
  */
 const Group: FC = () => {
   const { t } = useTranslation(["clipboard", "common"]);
-  const { category, groupId, range } = useSnapshot(clipboardViewState);
+  const { category, groupId, range, windowPinned } =
+    useSnapshot(clipboardViewState);
   const drag = useSnapshot(clipboardDragState);
 
   const [customGroups, setCustomGroups] = useState<ClipboardGroupRecord[]>([]);
@@ -750,7 +752,7 @@ const Group: FC = () => {
           type="button"
         >
           <KeyHint hintKey="N" onKeyPress={handleCreateGroupAction}>
-            <i aria-hidden className="i-lucide:plus text-sm!" />
+            <i aria-hidden className="i-lucide:folder-plus text-sm!" />
           </KeyHint>
         </button>
       </Dropdown>
@@ -812,7 +814,10 @@ const Group: FC = () => {
       <Tooltip key={`${type}:${value}`} placement="right" title={label}>
         <button
           className={cn(GROUP_ICON_BUTTON_CLASS, {
-            "bg-ant-primary-bg text-ant-primary": selected,
+            "bg-ant-primary text-ant-light-solid shadow-xs":
+              selected && type === "range",
+            "bg-ant-primary-bg text-ant-primary ring-1 ring-ant-primary/35 ring-inset":
+              selected && type === "category",
             "text-ant-secondary hover:bg-ant-fill-tertiary hover:text-ant-text":
               !selected,
           })}
@@ -821,12 +826,6 @@ const Group: FC = () => {
           onClick={handleGroupClick}
           type="button"
         >
-          {selected ? (
-            <span
-              aria-hidden
-              className="absolute top-1.5 bottom-1.5 -left-2 w-0.75 rounded-r bg-ant-primary"
-            />
-          ) : null}
           {showShortcutHint ? (
             <KeyHint hintKey="Q">
               <ClipboardGroupIcon
@@ -843,10 +842,17 @@ const Group: FC = () => {
     );
   };
 
+  const handleTogglePinned = async () => {
+    const next = !windowPinned;
+
+    await setClipboardWindowPinned(next);
+    clipboardViewState.windowPinned = next;
+  };
+
   return (
     <>
       <aside
-        className="flex h-full w-12 shrink-0 flex-col items-center border-ant-border-secondary border-r bg-ant-container py-2"
+        className="flex h-full w-13 shrink-0 flex-col items-center border-ant-border-secondary border-r bg-ant-container py-2.5"
         data-tauri-drag-region
       >
         <div
@@ -876,7 +882,7 @@ const Group: FC = () => {
               <button
                 aria-label={t("clipboard:groups.ungrouped")}
                 className={cn(GROUP_ICON_BUTTON_CLASS, {
-                  "bg-ant-primary-bg text-ant-primary":
+                  "bg-ant-primary-bg text-ant-primary ring-1 ring-ant-primary/35 ring-inset":
                     groupId === UNGROUPED_FILTER_ID &&
                     !(
                       drag.active && drag.hoveredGroupId === UNGROUPED_FILTER_ID
@@ -896,15 +902,6 @@ const Group: FC = () => {
                 onClick={handleGroupClick}
                 type="button"
               >
-                {groupId === UNGROUPED_FILTER_ID &&
-                !(
-                  drag.active && drag.hoveredGroupId === UNGROUPED_FILTER_ID
-                ) ? (
-                  <span
-                    aria-hidden
-                    className="absolute top-1.5 bottom-1.5 -left-2 w-0.75 rounded-r bg-ant-primary"
-                  />
-                ) : null}
                 <ClipboardGroupIcon
                   icon="i-lucide:inbox"
                   inheritColor
@@ -946,7 +943,7 @@ const Group: FC = () => {
                   >
                     <button
                       className={cn(GROUP_ICON_BUTTON_CLASS, {
-                        "bg-ant-primary-bg text-ant-primary":
+                        "bg-ant-primary-bg text-ant-primary ring-1 ring-ant-primary/35 ring-inset":
                           selected && !isDropHovered,
                         "border border-ant-primary border-dashed bg-ant-primary-bg text-ant-primary":
                           isDropTarget && !isDropHovered && !selected,
@@ -962,12 +959,6 @@ const Group: FC = () => {
                       onContextMenu={handleCustomGroupContextMenu}
                       type="button"
                     >
-                      {selected && !isDropHovered ? (
-                        <span
-                          aria-hidden
-                          className="absolute top-1.5 bottom-1.5 -left-2 w-0.75 rounded-r bg-ant-primary"
-                        />
-                      ) : null}
                       <ClipboardGroupIcon
                         icon={record.icon}
                         inheritColor
@@ -984,7 +975,36 @@ const Group: FC = () => {
           {renderCreateButton()}
         </div>
 
-        <div className="mt-1 flex w-full shrink-0 flex-col items-center gap-1 border-ant-border-secondary border-t pt-1.5">
+        <div className="mt-1 flex w-full shrink-0 flex-col items-center gap-1 border-ant-border-secondary border-t pt-2">
+          <Tooltip
+            placement="right"
+            title={t(
+              windowPinned ? "clipboard:header.unpin" : "clipboard:header.pin",
+            )}
+          >
+            <button
+              aria-label={t(
+                windowPinned
+                  ? "clipboard:header.unpin"
+                  : "clipboard:header.pin",
+              )}
+              aria-pressed={windowPinned}
+              className={cn(GROUP_BUTTON_BASE_CLASS, {
+                "bg-ant-primary text-ant-light-solid shadow-xs": windowPinned,
+                "text-ant-secondary hover:bg-ant-fill-tertiary hover:text-ant-text":
+                  !windowPinned,
+              })}
+              onClick={handleTogglePinned}
+              type="button"
+            >
+              <KeyHint
+                hintKey="P"
+                iconName={windowPinned ? "i-lucide:pin-off" : "i-lucide:pin"}
+                onKeyPress={handleTogglePinned}
+              />
+            </button>
+          </Tooltip>
+
           <Tooltip placement="right" title={t("clipboard:footer.trash")}>
             <Badge
               count={trashCount}
@@ -1001,7 +1021,10 @@ const Group: FC = () => {
                 onClick={handleOpenTrash}
                 type="button"
               >
-                <i aria-hidden className="i-lucide:trash-2 text-base!" />
+                <i
+                  aria-hidden
+                  className="i-lucide:archive-restore text-base!"
+                />
               </button>
             </Badge>
           </Tooltip>
@@ -1019,7 +1042,11 @@ const Group: FC = () => {
               onClick={handleOpenPreference}
               type="button"
             >
-              <i aria-hidden className="i-lucide:settings text-base!" />
+              <KeyHint
+                hintKey=","
+                iconName="i-lucide:settings-2"
+                onKeyPress={handleOpenPreference}
+              />
             </button>
           </Tooltip>
         </div>

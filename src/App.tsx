@@ -10,7 +10,6 @@ import { useTranslation } from "react-i18next";
 import { RouterProvider } from "react-router";
 import { useSnapshot } from "valtio";
 import { notifyWindowReady } from "@/commands";
-import { WINDOW_LABEL } from "@/constants/windows";
 import { useAppTheme } from "@/hooks/useAppTheme";
 import { router } from "./router";
 import { settingsReady, settingsState } from "./stores/settings";
@@ -52,11 +51,7 @@ const App: FC = () => {
 
   const { i18n } = useTranslation();
   const settings = useSnapshot(settingsState);
-  const windowLabel = getCurrentWebviewWindow().label;
-  const mode =
-    windowLabel === WINDOW_LABEL.ONBOARDING
-      ? "dark"
-      : settings.appearance.theme;
+  const mode = settings.appearance.theme;
   const accentColor = settings.appearance.accentColor ?? "indigo";
   const language = settings.appearance.language;
   const antdTheme = useAppTheme(mode, accentColor);

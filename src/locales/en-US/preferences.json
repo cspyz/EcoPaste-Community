@@ -2,6 +2,16 @@
   "about": {
     "checkUpdates": "Check for updates"
   },
+  "aboutCard": {
+    "checkUpdates": "Check Updates",
+    "github": "GitHub",
+    "legacyImportSuccess": "Legacy data imported",
+    "legacyModalTitle": "Migrate Legacy Data",
+    "licenseNotice": "Open-source under Apache-2.0 with upstream EcoPaste attribution preserved.",
+    "migrateLegacy": "Migrate Legacy Data",
+    "reopenOnboarding": "Reopen Quick Setup",
+    "tagline": "Fast, private, local-first cross-platform clipboard workspace"
+  },
   "autoBackup": {
     "backupCreated": "Auto backup saved: {{path}}",
     "changeDir": "Change Folder",
@@ -79,6 +89,33 @@
     "received": {
       "encrypted": "Encrypted backup recognized. Import requires the backup password.",
       "plain": "Plain backup recognized."
+    }
+  },
+  "bento": {
+    "backup": {
+      "disabled": "Off",
+      "enabled": "Auto-Backup On",
+      "formatLabel": "Backup format",
+      "runNow": "Backup Now",
+      "shortcutJump": "Hotkeys",
+      "shortcutLabel": "Open hotkey",
+      "themeJump": "Theme",
+      "title": "Backup & Quick Jump"
+    },
+    "storage": {
+      "config": "Config",
+      "database": "Database",
+      "maintenance": "Maintenance",
+      "manageAll": "Manage All",
+      "resources": "Resources",
+      "title": "Storage Health"
+    },
+    "toggles": {
+      "autoStart": "Launch at startup",
+      "compactMode": "Compact card density",
+      "pastePlain": "Plain-text paste default",
+      "redactSecrets": "Redact sensitive secrets",
+      "title": "Quick Toggles"
     }
   },
   "schema": {
@@ -764,26 +801,20 @@
       }
     },
     "tabs": {
-      "about": {
-        "title": "About"
+      "appearance": {
+        "title": "Appearance"
       },
-      "data": {
-        "title": "Data"
+      "capture": {
+        "title": "Capture & History"
       },
-      "organize": {
-        "title": "History"
-      },
-      "record": {
-        "title": "Capture"
-      },
-      "reuse": {
-        "title": "Actions"
+      "overview": {
+        "title": "Overview"
       },
       "shortcuts": {
         "title": "Shortcuts"
       },
-      "workflow": {
-        "title": "Interface"
+      "storage": {
+        "title": "Storage & About"
       }
     }
   },
@@ -825,5 +856,8 @@
     "orphansCleaned": "Cleaned {{count}} orphan files, freed {{size}}",
     "orphanTitle": "Orphan Image Assets",
     "rescan": "Rescan"
+  },
+  "topNav": {
+    "ariaLabel": "Preferences navigation"
   }
 }

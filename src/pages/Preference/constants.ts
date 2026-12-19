@@ -12,32 +12,24 @@ interface PreferenceTabMeta {
 }
 
 export const PREFERENCE_TAB_META: Record<PreferenceTabId, PreferenceTabMeta> = {
-  about: {
-    activeClass: "bg-ant-primary-bg text-ant-primary",
-    icon: "i-lucide:info",
+  appearance: {
+    activeClass: "bg-ant-primary text-ant-light-solid",
+    icon: "i-lucide:palette",
   },
-  data: {
-    activeClass: "bg-ant-primary-bg text-ant-primary",
-    icon: "i-lucide:database",
+  capture: {
+    activeClass: "bg-ant-primary text-ant-light-solid",
+    icon: "i-lucide:radar",
   },
-  organize: {
-    activeClass: "bg-ant-primary-bg text-ant-primary",
-    icon: "i-lucide:history",
-  },
-  record: {
-    activeClass: "bg-ant-primary-bg text-ant-primary",
-    icon: "i-lucide:clipboard-plus",
-  },
-  reuse: {
-    activeClass: "bg-ant-primary-bg text-ant-primary",
-    icon: "i-lucide:mouse-pointer-click",
+  overview: {
+    activeClass: "bg-ant-primary text-ant-light-solid",
+    icon: "i-lucide:layout-dashboard",
   },
   shortcuts: {
-    activeClass: "bg-ant-primary-bg text-ant-primary",
+    activeClass: "bg-ant-primary text-ant-light-solid",
     icon: "i-lucide:keyboard",
   },
-  workflow: {
-    activeClass: "bg-ant-primary-bg text-ant-primary",
-    icon: "i-lucide:panel-top",
+  storage: {
+    activeClass: "bg-ant-primary text-ant-light-solid",
+    icon: "i-lucide:hard-drive",
   },
 };

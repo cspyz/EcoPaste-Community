@@ -1,13 +1,11 @@
 import type { RetentionUnit, Settings } from "@/types/settings";
 
 export type PreferenceTabId =
-  | "record"
-  | "organize"
-  | "reuse"
-  | "workflow"
+  | "overview"
+  | "capture"
+  | "appearance"
   | "shortcuts"
-  | "data"
-  | "about";
+  | "storage";
 
 export interface RetentionSettingValue {
   unit: RetentionUnit;

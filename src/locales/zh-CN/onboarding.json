@@ -2,7 +2,9 @@
   "actions": {
     "close": "关闭引导",
     "finish": "开始使用",
+    "finishKlipKit": "开始使用 KlipKit",
     "next": "下一步",
+    "nextToReady": "下一步：权限与就绪",
     "previous": "上一步",
     "skip": "跳过",
     "start": "开始设置"
@@ -62,6 +64,50 @@
     },
     "title": "开启必要权限"
   },
+  "quickSetup": {
+    "accentCardTitle": "品牌强调色",
+    "accentGraphite": "石墨灰",
+    "accentIndigo": "靛蓝",
+    "accentTeal": "青碧",
+    "accentVermilion": "朱砂橙",
+    "compactModeDesc": "缩小卡片间距，一屏展示更多历史条目",
+    "compactModeLabel": "紧凑卡片密度",
+    "description": "挑一个顺手的主题和唤起方式，几秒钟就能开始使用，之后随时可在设置里微调。",
+    "experienceCardTitle": "列表与粘贴体验",
+    "openClipboardLabel": "唤起主面板",
+    "plainPasteDesc": "默认去除富文本样式，直接粘贴为纯文本",
+    "plainPasteLabel": "默认纯文本粘贴",
+    "shortcutCardTitle": "唤起快捷键",
+    "themeAuto": "跟随系统",
+    "themeCardTitle": "外观主题",
+    "themeDark": "深色",
+    "themeLight": "浅色",
+    "title": "个性化快配",
+    "winVDesc": "接管系统 Win+V 快捷键呼出 KlipKit",
+    "winVLabel": "替代系统 Win+V"
+  },
+  "ready": {
+    "autoStartDesc": "登录系统后自动在托盘后台待命",
+    "autoStartLabel": "开机自动启动",
+    "description": "确认系统权限与常驻选项，一切就绪后即可随时唤起 KlipKit。",
+    "legacyHint": "如需从旧版数据或加密备份恢复历史，可随时前往「设置 → 存储与关于」操作。",
+    "permissionsTitle": "权限与常驻",
+    "redactSecretsDesc": "自动识别并遮罩密码、密钥与 Token 等敏感内容",
+    "redactSecretsLabel": "隐私自动脱敏",
+    "summaryShortcut": "唤起快捷键",
+    "summaryTheme": "外观与强调色",
+    "summaryTitle": "当前配置概览",
+    "tipPaste": "粘贴选中项",
+    "tipPlain": "粘贴为纯文本",
+    "tipPreview": "按住预览内容",
+    "tipsTitle": "常用操作提示",
+    "title": "权限与就绪",
+    "windowsReadyBadge": "已就绪"
+  },
+  "shell": {
+    "stepsLabel": "快速配置步骤",
+    "subtitle": "2 步快速配置"
+  },
   "shortcuts": {
     "description": "设置常用快捷键，之后也可以在偏好设置中随时修改。",
     "title": "设置快捷键"
@@ -71,6 +117,8 @@
     "ignoreApps": "忽略应用",
     "legacyImport": "旧版数据",
     "permissions": "权限",
+    "quickSetup": "个性化快配",
+    "ready": "权限与就绪",
     "shortcuts": "快捷键",
     "welcome": "欢迎"
   },

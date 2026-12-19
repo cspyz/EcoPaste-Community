@@ -7,7 +7,12 @@ import {
 } from "@/constants/windowOpenSelection";
 import type { Settings } from "@/types/settings";
 import { isMac, isWin } from "@/utils/is";
-import type { PreferenceSetting, PreferenceTab } from "../types/preferences";
+import type {
+  PreferenceSection,
+  PreferenceSetting,
+  PreferenceTab,
+  PreferenceTabId,
+} from "../types/preferences";
 
 const CLICK_ACTION_OPTIONS = [
   { value: "disabled" },
@@ -28,7 +33,11 @@ const CLIPBOARD_SORT_OPTIONS = [
   { value: "updatedAtDesc" },
   { value: "useCountDesc" },
 ];
-export const preferenceTabs: PreferenceTab[] = [
+const RAW_PREFERENCE_GROUPS: ReadonlyArray<{
+  icon: string;
+  id: string;
+  sections: PreferenceSection[];
+}> = [
   {
     icon: "i-lucide:clipboard-plus",
     id: "record",
@@ -1117,6 +1126,70 @@ export const preferenceTabs: PreferenceTab[] = [
     ],
   },
 ];
+
+const SECTION_BY_ID = new Map<string, PreferenceSection>(
+  RAW_PREFERENCE_GROUPS.flatMap((group) => {
+    return group.sections.map((section) => {
+      return [section.id, section] as const;
+    });
+  }),
+);
+
+const TAB_LAYOUT: ReadonlyArray<{
+  icon: string;
+  id: PreferenceTabId;
+  sectionIds: readonly string[];
+}> = [
+  {
+    icon: "i-lucide:layout-dashboard",
+    id: "overview",
+    sectionIds: ["control", "permissions", "paste", "copy", "actions"],
+  },
+  {
+    icon: "i-lucide:radar",
+    id: "capture",
+    sectionIds: [
+      "capture",
+      "sensitive",
+      "history",
+      "organizing",
+      "groups",
+      "search",
+      "source",
+    ],
+  },
+  {
+    icon: "i-lucide:palette",
+    id: "appearance",
+    sectionIds: ["appearance", "window", "preview"],
+  },
+  {
+    icon: "i-lucide:keyboard",
+    id: "shortcuts",
+    sectionIds: ["globalShortcuts"],
+  },
+  {
+    icon: "i-lucide:hard-drive",
+    id: "storage",
+    sectionIds: ["localData", "backup", "updates", "diagnostics", "about"],
+  },
+];
+
+export const preferenceTabs: PreferenceTab[] = TAB_LAYOUT.map((tab) => {
+  const sections = tab.sectionIds
+    .map((sectionId) => {
+      return SECTION_BY_ID.get(sectionId);
+    })
+    .filter((section): section is PreferenceSection => {
+      return section !== void 0;
+    });
+
+  return {
+    icon: tab.icon,
+    id: tab.id,
+    sections,
+  };
+});
 
 /**
  * 按稳定 setting id 查找偏好设置项，供其它窗口复用偏好 schema。

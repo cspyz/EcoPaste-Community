@@ -1,5 +1,5 @@
 import { useMount, useUnmount } from "ahooks";
-import { Button, Empty, Spin } from "antd";
+import { Button, Spin } from "antd";
 import type { TFunction } from "i18next";
 import type {
   FC,
@@ -1620,14 +1620,21 @@ const List: FC = () => {
   if (isInvalidRegex) {
     return (
       <div
-        className="flex flex-1 flex-col items-center justify-center gap-2 bg-ant-layout"
+        className="flex flex-1 flex-col items-center justify-center gap-3 bg-ant-layout px-6 text-center"
         data-tauri-drag-region
       >
-        <Empty
-          description={t("empty.invalidRegex")}
-          image={Empty.PRESENTED_IMAGE_SIMPLE}
-        />
-        <Button onClick={resetAllClipboardFilters} size="small" type="link">
+        <div className="flex size-12 items-center justify-center rounded-3 border border-ant-warning-border bg-ant-warning-bg text-ant-warning">
+          <i aria-hidden="true" className="i-lucide:regex text-xl!" />
+        </div>
+        <p className="m-0 max-w-60 text-ant-secondary text-xs leading-relaxed">
+          {t("empty.invalidRegex")}
+        </p>
+        <Button
+          className="rounded-full px-3.5"
+          onClick={resetAllClipboardFilters}
+          size="small"
+          type="default"
+        >
           {t("empty.resetFilters")}
         </Button>
         {modals}
@@ -1657,12 +1664,30 @@ const List: FC = () => {
 
     return (
       <div
-        className="flex flex-1 flex-col items-center justify-center gap-1 bg-ant-layout"
+        className="flex flex-1 flex-col items-center justify-center gap-3 bg-ant-layout px-6 text-center"
         data-tauri-drag-region
       >
-        <Empty description={description} image={Empty.PRESENTED_IMAGE_SIMPLE} />
+        <div className="flex size-12 items-center justify-center rounded-3 border border-ant-border-secondary bg-ant-container text-ant-tertiary shadow-2xs">
+          <i
+            aria-hidden="true"
+            className={cn(
+              "text-xl!",
+              hasAnyActiveFilter
+                ? "i-lucide:search-x"
+                : "i-lucide:clipboard-list",
+            )}
+          />
+        </div>
+        <p className="m-0 max-w-60 text-ant-secondary text-xs leading-relaxed">
+          {description}
+        </p>
         {hasAnyActiveFilter ? (
-          <Button onClick={resetAllClipboardFilters} size="small" type="link">
+          <Button
+            className="rounded-full px-3.5"
+            onClick={resetAllClipboardFilters}
+            size="small"
+            type="default"
+          >
             {t("empty.resetFilters")}
           </Button>
         ) : null}

@@ -2,7 +2,9 @@
   "actions": {
     "close": "Close onboarding",
     "finish": "Start using",
+    "finishKlipKit": "Start Using KlipKit",
     "next": "Next",
+    "nextToReady": "Next: Permissions & Ready",
     "previous": "Previous",
     "skip": "Skip",
     "start": "Start setup"
@@ -62,6 +64,50 @@
     },
     "title": "Enable Permissions"
   },
+  "quickSetup": {
+    "accentCardTitle": "Accent Color",
+    "accentGraphite": "Graphite",
+    "accentIndigo": "Indigo",
+    "accentTeal": "Teal",
+    "accentVermilion": "Vermilion",
+    "compactModeDesc": "Tighter card padding to fit more items on screen",
+    "compactModeLabel": "Compact Card Density",
+    "description": "Pick your theme, accent color, and hotkey in seconds. Everything can be tuned later in Preferences.",
+    "experienceCardTitle": "List & Paste Experience",
+    "openClipboardLabel": "Open KlipKit",
+    "plainPasteDesc": "Strip rich formatting and paste plain text by default",
+    "plainPasteLabel": "Plain-Text Paste Default",
+    "shortcutCardTitle": "Global Hotkey",
+    "themeAuto": "System",
+    "themeCardTitle": "Appearance Theme",
+    "themeDark": "Dark",
+    "themeLight": "Light",
+    "title": "Quick Personalization",
+    "winVDesc": "Replace Windows Win+V with KlipKit",
+    "winVLabel": "Replace Win+V"
+  },
+  "ready": {
+    "autoStartDesc": "Launch quietly in the system tray at login",
+    "autoStartLabel": "Launch at Startup",
+    "description": "Review permissions and background defaults. You're all set to start capturing with KlipKit.",
+    "legacyHint": "Need to import backups or migrate legacy data? Visit Preferences → Storage & About anytime.",
+    "permissionsTitle": "Permissions & Background",
+    "redactSecretsDesc": "Automatically detect and mask passwords, keys, and tokens",
+    "redactSecretsLabel": "Redact Sensitive Secrets",
+    "summaryShortcut": "Open Hotkey",
+    "summaryTheme": "Theme & Accent",
+    "summaryTitle": "Your Setup Summary",
+    "tipPaste": "Paste selected item",
+    "tipPlain": "Paste as plain text",
+    "tipPreview": "Hold to preview",
+    "tipsTitle": "Quick Tips",
+    "title": "Permissions & Ready",
+    "windowsReadyBadge": "Ready"
+  },
+  "shell": {
+    "stepsLabel": "Quick setup steps",
+    "subtitle": "2-Step Quick Setup"
+  },
   "shortcuts": {
     "description": "Set common shortcuts. You can change them in Preferences at any time.",
     "title": "Set Shortcuts"
@@ -71,6 +117,8 @@
     "ignoreApps": "Ignored Apps",
     "legacyImport": "Legacy Data",
     "permissions": "Permissions",
+    "quickSetup": "Quick Setup",
+    "ready": "Ready",
     "shortcuts": "Shortcuts",
     "welcome": "Welcome"
   },

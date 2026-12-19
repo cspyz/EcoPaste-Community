@@ -99,7 +99,10 @@ const Clipboard = () => {
         className="flex min-w-0 flex-1 flex-col overflow-hidden bg-ant-layout"
         data-tauri-drag-region
       >
-        <Header />
+        <Header
+          listenStatus={listenStatus}
+          pasteStackEnabled={pasteStack.enabled}
+        />
 
         {listenStatus.isPaused ? (
           <div className="mx-2.5 mb-1.5 flex items-center justify-between gap-2 rounded-2 border border-ant-warning-border bg-ant-warning-bg px-2.5 py-1 text-xs">

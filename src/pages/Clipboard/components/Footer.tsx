@@ -490,10 +490,6 @@ const Footer = () => {
 
   return (
     <div className="flex items-center justify-between border-ant-border-secondary border-t bg-ant-container px-2.5 py-1.5">
-      <span className="text-ant-tertiary text-xs">
-        {t("footer.total", { count: totalCount })}
-      </span>
-
       <div className="flex items-center gap-1.5">
         <Tooltip
           title={t(pastePlain ? "footer.pastePlainOn" : "footer.pastePlainOff")}
@@ -504,18 +500,22 @@ const Footer = () => {
             )}
             aria-pressed={pastePlain}
             className={cn(
-              "inline-flex h-6 cursor-pointer items-center gap-1 rounded-1.5 border-0 px-2 text-xs transition-colors",
+              "inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-full border-0 px-2.5 text-xs transition-colors",
               pastePlain
-                ? "bg-ant-primary text-ant-light-solid"
+                ? "bg-ant-primary font-medium text-ant-light-solid shadow-2xs"
                 : "bg-ant-fill-tertiary text-ant-secondary hover:text-ant-text",
             )}
             onClick={handleTogglePastePlain}
             type="button"
           >
-            <i
+            <span
               aria-hidden="true"
-              className="i-lucide:clipboard-type text-xs!"
+              className={cn(
+                "size-1.5 rounded-full",
+                pastePlain ? "bg-ant-light-solid" : "bg-ant-tertiary",
+              )}
             />
+            <i aria-hidden="true" className="i-lucide:type text-xs!" />
             <span>{t("footer.pastePlain")}</span>
           </button>
         </Tooltip>
@@ -527,7 +527,7 @@ const Footer = () => {
               icon={
                 <i
                   aria-hidden="true"
-                  className="i-lucide:list-checks text-sm!"
+                  className="i-lucide:check-square text-sm!"
                 />
               }
               onClick={handleEnterSelection}
@@ -536,11 +536,18 @@ const Footer = () => {
             />
           </Tooltip>
         ) : null}
+      </div>
+
+      <div className="flex items-center gap-1.5">
+        <span className="rounded-full bg-ant-fill-tertiary px-2 py-0.5 text-ant-secondary text-xs tabular-nums">
+          {t("footer.total", { count: totalCount })}
+        </span>
 
         <Popover
           content={<ShortcutList />}
           onOpenChange={setPopoverOpen}
           open={popoverOpen}
+          placement="topRight"
           title={t("footer.shortcuts")}
           tooltip={t("footer.shortcuts")}
           trigger="click"

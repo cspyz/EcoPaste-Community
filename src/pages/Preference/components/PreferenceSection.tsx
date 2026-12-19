@@ -61,7 +61,7 @@ const PreferenceSection: FC<PreferenceSectionProps> = (props) => {
     return (
       <motion.section
         animate={{ opacity: 1 }}
-        className="relative flex min-h-0 flex-1 scroll-mt-5 flex-col rounded-2 border border-ant-border-secondary bg-ant-container p-4"
+        className="relative flex h-104 scroll-mt-5 flex-col rounded-3 border border-ant-border-secondary bg-ant-container p-4 shadow-2xs"
         id={section.id}
         initial={{ opacity: 0 }}
         transition={{
@@ -81,7 +81,7 @@ const PreferenceSection: FC<PreferenceSectionProps> = (props) => {
   return (
     <motion.section
       animate={{ opacity: 1 }}
-      className="relative scroll-mt-5 overflow-hidden rounded-2 border border-ant-border-secondary bg-ant-container"
+      className="relative scroll-mt-5 overflow-hidden rounded-3 border border-ant-border-secondary bg-ant-container shadow-2xs"
       id={section.id}
       initial={{ opacity: 0 }}
       transition={{
