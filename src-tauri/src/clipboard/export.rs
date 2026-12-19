@@ -17,7 +17,7 @@ use super::storage::{validate_image_file_name, ImageStore};
 use crate::core::{AppError, Result};
 use crate::db::models::{ClipboardItem, ClipboardKind};
 
-const DEFAULT_EXPORT_GROUP_DIR: &str = "EcoPaste-Group";
+const DEFAULT_EXPORT_GROUP_DIR: &str = "KlipKit-Group";
 const EXPORT_STATE_FILENAME: &str = "export-state.json";
 const MAX_AUTHORIZED_EXPORT_DIRS: usize = 32;
 const MAX_IMAGE_NOTE_STEM_CHARS: usize = 40;
@@ -897,21 +897,21 @@ mod tests {
     #[test]
     fn sanitizes_illegal_and_reserved_group_names() {
         assert_eq!(
-            sanitize_file_component("素材/2026:图?", "EcoPaste-Group"),
+            sanitize_file_component("素材/2026:图?", "KlipKit-Group"),
             "素材_2026_图_"
         );
-        assert_eq!(sanitize_file_component("CON", "EcoPaste-Group"), "CON_");
+        assert_eq!(sanitize_file_component("CON", "KlipKit-Group"), "CON_");
         assert_eq!(
-            sanitize_file_component("lpt1.txt", "EcoPaste-Group"),
+            sanitize_file_component("lpt1.txt", "KlipKit-Group"),
             "lpt1.txt_"
         );
         assert_eq!(
-            sanitize_file_component("???", "EcoPaste-Group"),
-            "EcoPaste-Group"
+            sanitize_file_component("???", "KlipKit-Group"),
+            "KlipKit-Group"
         );
         assert_eq!(
-            sanitize_file_component("  ..  ", "EcoPaste-Group"),
-            "EcoPaste-Group"
+            sanitize_file_component("  ..  ", "KlipKit-Group"),
+            "KlipKit-Group"
         );
         assert_eq!(sanitize_file_component(".gitignore", "file"), ".gitignore");
     }

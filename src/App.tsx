@@ -57,8 +57,9 @@ const App: FC = () => {
     windowLabel === WINDOW_LABEL.ONBOARDING
       ? "dark"
       : settings.appearance.theme;
+  const accentColor = settings.appearance.accentColor ?? "indigo";
   const language = settings.appearance.language;
-  const antdTheme = useAppTheme(mode);
+  const antdTheme = useAppTheme(mode, accentColor);
   const locale = resolveAntdLocale(language);
 
   useEffect(() => {

@@ -11,7 +11,7 @@ import type {
  */
 export const UNGROUPED_FILTER_ID = "__ungrouped__";
 
-const RECENT_SEARCHES_KEY = "ecopaste:recent-searches";
+const RECENT_SEARCHES_KEY = "klipkit:recent-searches";
 const MAX_RECENT_SEARCHES = 8;
 
 const loadRecentSearches = (): string[] => {

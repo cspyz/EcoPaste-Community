@@ -1,27 +1,27 @@
-# Contributing to EcoPaste
+# Contributing to KlipKit
 
 English | [简体中文](./CONTRIBUTING.zh-CN.md)
 
-Thank you for helping improve EcoPaste. This guide covers the project scope,
+Thank you for helping improve KlipKit. This guide covers the project scope,
 development setup, architecture boundaries, quality checks, and contribution
 expectations for code and documentation changes.
 
 ## Project Status
 
-EcoPaste has entered its stable release line. Future changes should evolve the
-current app directly and include migrations or upgrade handling for released
-user data when storage, settings, or database contracts change.
+KlipKit has entered its independent `1.0.0` release line. Future changes should
+evolve the current app directly and include migrations or upgrade handling for
+released user data when storage, settings, or database contracts change.
 
 ## Platform Scope
 
-EcoPaste supports macOS and Windows only.
+KlipKit supports macOS and Windows only.
 
 Linux is not supported, and new code, dependencies, builds, and documentation
 should stay focused on macOS and Windows.
 
 ## Before You Change Code
 
-Read the [AGENTS.md](./AGENTS.md) first. It is the source of truth for architecture,
+Read [AGENTS.md](./AGENTS.md) first. It is the source of truth for architecture,
 platform scope, coding conventions, and quality expectations in this repository.
 
 Respect the current working tree. Do not overwrite or roll back changes you did
@@ -32,11 +32,12 @@ Use single-line Conventional Commits for commit messages, such as `feat:`,
 
 ## Architecture
 
-EcoPaste uses a Rust-first Tauri architecture:
+KlipKit uses a Rust-first Tauri v2 architecture:
 
 - `src-tauri/src/clipboard/` owns clipboard capture, content detection,
-  writeback, source apps, resource storage, and loop suppression.
-- `src-tauri/src/db/` owns SQLite repositories, models, migrations, and FTS
+  writeback, source apps, resource storage, OCR, QR decoding, and loop
+  suppression.
+- `src-tauri/src/db/` owns SQLite repositories, models, migrations, and FTS5
   search.
 - `src-tauri/src/settings/`, `window/`, `shortcut/`, `tray/`, `menu/`,
   `autostart/`, and `backup/` own native behavior and persistent app state.
@@ -70,7 +71,6 @@ and `window://visibility`.
 - Native dependencies required by Tauri v2. See the
   [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your
   operating system.
-- Trellis workflow docs: [Trellis documentation](https://docs.trytrellis.app).
 
 ### Install
 
@@ -120,14 +120,14 @@ pnpm format
 src-tauri/
   src/
     commands/    # Tauri command entry points
-    clipboard/   # clipboard read/write, capture, detection, storage
+    clipboard/   # clipboard read/write, capture, detection, storage, OCR/QR
     db/          # SQLite repositories, models, migrations
     settings/    # settings model and persistence
     window/      # window state, positioning, lifecycle
     shortcut/    # global shortcuts
     tray/        # tray menu
     menu/        # item context menus
-    backup/      # backup import/export
+    backup/      # backup import/export & auto-backup scheduler
     i18n/        # Rust-side user-visible text
   migrations/
 src/
@@ -136,7 +136,7 @@ src/
   constants/     # mirrored cross-layer constants
   hooks/         # shared hooks
   locales/       # zh-CN and en-US translations
-  pages/         # Clipboard, Preference, Preview, ContextMenu
+  pages/         # Clipboard, Preference, Preview, ImageViewer, Onboarding, Update, ContextMenu
   stores/        # Valtio UI state and settings mirrors
   types/         # TypeScript contract mirrors
 ```

@@ -32,11 +32,11 @@ mod tests {
 
     #[test]
     fn decode_qr_returns_empty_on_blank_png_and_errors_on_missing() {
-        let missing = std::env::temp_dir().join("ecopaste-missing-qr-test.png");
+        let missing = std::env::temp_dir().join("klipkit-missing-qr-test.png");
         assert!(decode_qr_from_image(&missing).is_err());
 
         let blank_path =
-            std::env::temp_dir().join(format!("ecopaste-blank-qr-{}.png", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("klipkit-blank-qr-{}.png", uuid::Uuid::new_v4()));
         let img = image::RgbaImage::from_pixel(64, 64, image::Rgba([255, 255, 255, 255]));
         image::DynamicImage::ImageRgba8(img)
             .save_with_format(&blank_path, image::ImageFormat::Png)

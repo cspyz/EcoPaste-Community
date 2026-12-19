@@ -1,15 +1,15 @@
 <div align="center">
-  <img src="./public/logo.png" alt="EcoPaste" width="96" height="96" />
+  <img src="./public/logo.png" alt="KlipKit" width="96" height="96" />
 
-  # EcoPaste (Enhanced v1.2.0)
+  # KlipKit
 
-  **适用于 Windows 与 macOS 的本地优先剪贴板管理器（基于原版 EcoPaste 深度优化与功能增强）。**
+  **适用于 Windows 与 macOS 的本地优先剪贴板管理器（独立品牌发布，内置丰富效率工具与稳定性增强）。**
 
   [English](./README.md) | 简体中文
 
   <br />
 
-  <img alt="Version 1.2.0" src="https://img.shields.io/badge/Version-1.2.0-blue?style=flat-square" />
+  <img alt="Version 1.0.0" src="https://img.shields.io/badge/Version-1.0.0-blue?style=flat-square" />
   <img alt="Tauri v2" src="https://img.shields.io/badge/Tauri-v2-24c8db?style=flat-square" />
   <img alt="Rust first" src="https://img.shields.io/badge/Rust-first-b7410e?style=flat-square" />
   <img alt="React 19" src="https://img.shields.io/badge/React-19-61dafb?style=flat-square" />
@@ -18,20 +18,20 @@
   <img alt="License Apache-2.0" src="https://img.shields.io/badge/License-Apache--2.0-green?style=flat-square" />
 </div>
 
-> **非官方社区维护版（Unofficial Community Edition）**
-> 本项目由个人（cspyz）独立维护，与原作者 ayangweb 及 EcoPasteHub 组织**无隶属关系，亦未获其背书**。名称与图标仅用于说明来源，Apache-2.0 许可不包含商标授权。如需官方版本，请前往 [ayangweb/EcoPaste](https://github.com/ayangweb/EcoPaste)。
+> **独立品牌与上游声明**
+> KlipKit 由个人（cspyz）独立维护，与上游项目 EcoPaste 原作者 ayangweb 及 EcoPasteHub 组织**无隶属关系，亦未获其背书**。
 >
-> 应用标识为 `com.cspyz.ecopaste`，与官方版（`com.ayangweb.eco-paste`）不同，因此两者可以装在同一台机器上互相不影响，数据也各存各的。想把官方版的历史搬过来，用「导出备份 → 导入备份」即可。
+> KlipKit 使用独立的应用标识（`com.cspyz.klipkit`）与 `.klipkitbak` 备份格式（同时兼容导入历史 `.ecopastebak` 备份包与旧版数据迁移），可与原版软件在同一台机器上独立共存、互不覆盖。
 
-## 这个项目和官方版的关系
+## 架构与上游致谢
 
-本项目是基于开源项目 **[ayangweb/EcoPaste](https://github.com/ayangweb/EcoPaste)**（`v1.1.0`）改的，遵循 [Apache License 2.0](./LICENSE)，上游的著作权和许可声明都完整保留在 [NOTICE](./NOTICE) 里。
+本项目基于开源项目 **[ayangweb/EcoPaste](https://github.com/ayangweb/EcoPaste)**（`v1.1.0`）演进而来，继续遵循 [Apache License 2.0](./LICENSE)，上游著作权与许可声明完整保留在 [NOTICE](./NOTICE) 中。
 
 技术上用的是 **Rust + Tauri v2 + React 19**：剪贴板监听、全文搜索、去重、敏感内容识别、图片处理、快捷键这些底层活都写在 Rust 里，界面用 React 写。
 
 ---
 
-## v1.2.0 更新了什么
+## KlipKit v1.0.0 更新了什么
 
 一句话概括：在官方 v1.1.0 的基础上，加了 4 类新功能（批量处理、图片编辑、搜索与文本整理、回收站与备份），顺手修掉了 7 个 Windows 上的老毛病。
 
@@ -116,7 +116,7 @@
 
 - **数据存在自己电脑上**：文本、图片缩略图、SQLite 数据库（启用了全文搜索）和配置都在本地，不上传任何服务器。数据目录可以一键搬走。
 - **什么都能抓**：纯文本、HTML、RTF、图片、文件列表都行；复制到颜色代码会识别出来，HEX / RGB / HSL 都能一键复制。另外有独立的预览窗口，也能把内容直接拖到别的软件。
-- **敏感内容会挡**：自动认出私钥、Token、AWS Key、JWT 这类高风险的凭证并遮住。备份支持 `.ecopastebak` 格式，可以加密，导入时能选合并还是覆盖。
+- **敏感内容会挡**：自动认出私钥、Token、AWS Key、JWT 这类高风险的凭证并遮住。备份支持 `.klipkitbak` 格式（兼容导入旧版 `.ecopastebak`），可以加密，导入时能选合并还是覆盖。
 
 ---
 
@@ -161,9 +161,9 @@
 
 ### 直接装
 
-去本仓库的 **Releases** 下载对应平台的包：Windows 是 `EcoPaste_1.2.0_x64-setup.exe` 安装向导，macOS 是 dmg。
+去本仓库的 **Releases** 下载对应平台的包：Windows 是 `KlipKit_1.0.0_x64-setup.exe` 安装向导，macOS 是 dmg。
 
-> macOS 的包没有 Apple 签名也没公证（要 99 美元一年的开发者证书）。所以第一次打开会提示「无法验证开发者」或者「已损坏」。右键点图标选「打开」，或者执行一次 `xattr -cr /Applications/EcoPaste.app` 就能用。
+> macOS 的包没有 Apple 签名也没公证（要 99 美元一年的开发者证书）。所以第一次打开会提示「无法验证开发者」或者「已损坏」。右键点图标选「打开」，或者执行一次 `xattr -cr /Applications/KlipKit.app` 就能用。
 
 ### 自己编译
 

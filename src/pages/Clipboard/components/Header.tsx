@@ -89,6 +89,7 @@ const Header: FC = () => {
     searchResetToken,
     sortOverride,
     sourceAppId,
+    viewMode,
   } = useSnapshot(clipboardViewState);
   const [pinned, setPinned] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
@@ -188,6 +189,10 @@ const Header: FC = () => {
         await handleOpenPreference();
         return;
     }
+  };
+
+  const handleToggleViewMode = () => {
+    clipboardViewState.viewMode = viewMode === "grid" ? "list" : "grid";
   };
 
   /**
@@ -496,84 +501,104 @@ const Header: FC = () => {
 
   return (
     <div
-      className="flex items-center justify-between gap-2 p-3 pb-2"
+      className="flex items-center gap-1.5 px-2.5 pt-2.5 pb-1.5"
       data-tauri-drag-region
     >
-      <img
-        alt={t("header.logoAlt")}
-        className="size-5 shrink-0"
-        src="/logo.png"
-      />
-
-      <div className="flex min-w-0 flex-1 items-center gap-1">
-        <div className="min-w-0 flex-1">
-          <SearchInput
-            allowClear
-            blurToken={searchBlurToken}
-            className="w-full"
-            clearToken={searchClearToken + searchResetToken}
-            focusToken={searchFocusToken}
-            onChange={handleKeywordChange}
-            onSelectHistory={handleSelectHistory}
-            placeholder={t("header.searchPlaceholder")}
-            size="small"
-          />
-        </div>
-
-        <Popover
-          content={filterPopoverContent}
-          onOpenChange={handleFilterPopoverOpenChange}
-          open={filterOpen}
-          placement="bottomRight"
-          tooltip={t("header.advancedFilter")}
-          trigger="click"
-        >
-          <CustomIconButton
-            aria-label={t("header.advancedFilter")}
-            icon={
-              <i
-                aria-hidden="true"
-                className="i-lucide:sliders-horizontal text-sm!"
-              />
-            }
-            size="small"
-            type={hasAdvancedFilter ? "primary" : "text"}
-          />
-        </Popover>
-
-        <Tooltip title={t(pinned ? "header.unpin" : "header.pin")}>
-          <CustomIconButton
-            icon={
-              <KeyHint
-                hintKey="P"
-                iconName="i-lets-icons:pin"
-                onKeyPress={handleTogglePinned}
-              />
-            }
-            onClick={handleTogglePinned}
-            size="small"
-            type={pinned ? "primary" : "text"}
-          />
-        </Tooltip>
-
-        <Dropdown
-          menu={{ items: moreMenuItems, onClick: handleMoreMenuClick }}
-          tooltip={t("header.moreActions")}
-          trigger={HEADER_DROPDOWN_TRIGGER}
-        >
-          <CustomIconButton
-            icon={
-              <KeyHint
-                hintKey=","
-                iconName="i-lets-icons:meatballs-menu"
-                onKeyPress={handleOpenPreference}
-              />
-            }
-            size="small"
-            type="text"
-          />
-        </Dropdown>
+      <div className="min-w-0 flex-1">
+        <SearchInput
+          allowClear
+          blurToken={searchBlurToken}
+          className="w-full"
+          clearToken={searchClearToken + searchResetToken}
+          focusToken={searchFocusToken}
+          onChange={handleKeywordChange}
+          onSelectHistory={handleSelectHistory}
+          placeholder={t("header.searchPlaceholder")}
+          size="small"
+        />
       </div>
+
+      <Tooltip
+        title={t(
+          viewMode === "grid"
+            ? "groups.switchToListView"
+            : "groups.switchToGridView",
+        )}
+      >
+        <CustomIconButton
+          aria-label={t(
+            viewMode === "grid"
+              ? "groups.switchToListView"
+              : "groups.switchToGridView",
+          )}
+          icon={
+            <i
+              aria-hidden="true"
+              className={cn("text-sm!", {
+                "i-lucide:layout-grid": viewMode !== "grid",
+                "i-lucide:list": viewMode === "grid",
+              })}
+            />
+          }
+          onClick={handleToggleViewMode}
+          size="small"
+          type={viewMode === "grid" ? "primary" : "text"}
+        />
+      </Tooltip>
+
+      <Popover
+        content={filterPopoverContent}
+        onOpenChange={handleFilterPopoverOpenChange}
+        open={filterOpen}
+        placement="bottomRight"
+        tooltip={t("header.advancedFilter")}
+        trigger="click"
+      >
+        <CustomIconButton
+          aria-label={t("header.advancedFilter")}
+          icon={
+            <i
+              aria-hidden="true"
+              className="i-lucide:sliders-horizontal text-sm!"
+            />
+          }
+          size="small"
+          type={hasAdvancedFilter ? "primary" : "text"}
+        />
+      </Popover>
+
+      <Tooltip title={t(pinned ? "header.unpin" : "header.pin")}>
+        <CustomIconButton
+          icon={
+            <KeyHint
+              hintKey="P"
+              iconName="i-lets-icons:pin"
+              onKeyPress={handleTogglePinned}
+            />
+          }
+          onClick={handleTogglePinned}
+          size="small"
+          type={pinned ? "primary" : "text"}
+        />
+      </Tooltip>
+
+      <Dropdown
+        menu={{ items: moreMenuItems, onClick: handleMoreMenuClick }}
+        tooltip={t("header.moreActions")}
+        trigger={HEADER_DROPDOWN_TRIGGER}
+      >
+        <CustomIconButton
+          icon={
+            <KeyHint
+              hintKey=","
+              iconName="i-lets-icons:meatballs-menu"
+              onKeyPress={handleOpenPreference}
+            />
+          }
+          size="small"
+          type="text"
+        />
+      </Dropdown>
     </div>
   );
 };

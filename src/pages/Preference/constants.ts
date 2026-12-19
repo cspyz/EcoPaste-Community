@@ -1,7 +1,7 @@
 /* @unocss-include */
 import type { PreferenceTabId } from "./types/preferences";
 
-export const APP_NAME_PLACEHOLDER = "EcoPaste";
+export const APP_NAME_PLACEHOLDER = "KlipKit";
 
 export const STORAGE_WARNING_BYTES = 1024 * 1024 * 1024;
 export const STORAGE_ERROR_BYTES = 2 * 1024 * 1024 * 1024;
@@ -13,31 +13,31 @@ interface PreferenceTabMeta {
 
 export const PREFERENCE_TAB_META: Record<PreferenceTabId, PreferenceTabMeta> = {
   about: {
-    activeClass: "bg-ant-fill-secondary text-ant-text",
+    activeClass: "bg-ant-primary-bg text-ant-primary",
     icon: "i-lucide:info",
   },
   data: {
-    activeClass: "bg-ant-fill-secondary text-ant-text",
+    activeClass: "bg-ant-primary-bg text-ant-primary",
     icon: "i-lucide:database",
   },
   organize: {
-    activeClass: "bg-ant-fill-secondary text-ant-text",
+    activeClass: "bg-ant-primary-bg text-ant-primary",
     icon: "i-lucide:history",
   },
   record: {
-    activeClass: "bg-ant-fill-secondary text-ant-text",
+    activeClass: "bg-ant-primary-bg text-ant-primary",
     icon: "i-lucide:clipboard-plus",
   },
   reuse: {
-    activeClass: "bg-ant-fill-secondary text-ant-text",
+    activeClass: "bg-ant-primary-bg text-ant-primary",
     icon: "i-lucide:mouse-pointer-click",
   },
   shortcuts: {
-    activeClass: "bg-ant-fill-secondary text-ant-text",
+    activeClass: "bg-ant-primary-bg text-ant-primary",
     icon: "i-lucide:keyboard",
   },
   workflow: {
-    activeClass: "bg-ant-fill-secondary text-ant-text",
+    activeClass: "bg-ant-primary-bg text-ant-primary",
     icon: "i-lucide:panel-top",
   },
 };

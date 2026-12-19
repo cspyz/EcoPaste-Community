@@ -16,9 +16,9 @@ use crate::core::windows_args;
 use crate::core::{AppError, Result};
 
 #[cfg(target_os = "windows")]
-const ADMIN_RESTARTED_ARG: &str = "--ecopaste-admin-restarted";
+const ADMIN_RESTARTED_ARG: &str = "--klipkit-admin-restarted";
 #[cfg(target_os = "windows")]
-const TASK_NAME: &str = "EcoPasteAdmin";
+const TASK_NAME: &str = "KlipKitAdmin";
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 #[cfg(target_os = "windows")]
@@ -283,7 +283,7 @@ fn create_scheduled_task() -> Result<()> {
     let encoded_xml = encode_task_xml_utf16le(&patched_xml);
 
     let mut temp_file = tempfile::Builder::new()
-        .prefix("ecopaste-admin-task-")
+        .prefix("klipkit-admin-task-")
         .suffix(".xml")
         .tempfile()
         .context("failed to create temporary scheduled task XML file")?;
@@ -402,7 +402,7 @@ fn early_run_as_admin_enabled() -> Result<bool> {
     };
 
     let bootstrap = PathBuf::from(base)
-        .join("com.cspyz.ecopaste")
+        .join("com.cspyz.klipkit")
         .join(env_dir());
     let data_dir = early_data_dir(&bootstrap)?;
     let settings_path = data_dir.join("config").join(SETTINGS_FILENAME);
@@ -610,15 +610,15 @@ mod tests {
   </Settings>
   <Actions Context=\"Author\">
     <Exec>
-      <Command>E:\\EcoPaste\\EcoPaste.exe</Command>
-      <Arguments>--ecopaste-admin-restarted</Arguments>
+      <Command>E:\\KlipKit\\KlipKit.exe</Command>
+      <Arguments>--klipkit-admin-restarted</Arguments>
     </Exec>
   </Actions>
 </Task>";
 
     #[test]
     fn scheduled_task_xml_disables_battery_limits_and_enables_parallel_instances() {
-        let exe = PathBuf::from(r"E:\EcoPaste\EcoPaste.exe");
+        let exe = PathBuf::from(r"E:\KlipKit\KlipKit.exe");
         assert!(!is_scheduled_task_xml_valid(LEGACY_TASK_XML, &exe));
 
         let patched = patch_scheduled_task_xml(LEGACY_TASK_XML);
@@ -634,7 +634,7 @@ mod tests {
     #[test]
     fn scheduled_task_xml_validation_requires_matching_executable_path() {
         let patched = patch_scheduled_task_xml(LEGACY_TASK_XML);
-        let other_exe = PathBuf::from(r"D:\Other\EcoPaste.exe");
+        let other_exe = PathBuf::from(r"D:\Other\KlipKit.exe");
         assert!(!is_scheduled_task_xml_valid(&patched, &other_exe));
     }
 }

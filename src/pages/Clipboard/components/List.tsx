@@ -1620,7 +1620,7 @@ const List: FC = () => {
   if (isInvalidRegex) {
     return (
       <div
-        className="flex flex-1 flex-col items-center justify-center gap-2"
+        className="flex flex-1 flex-col items-center justify-center gap-2 bg-ant-layout"
         data-tauri-drag-region
       >
         <Empty
@@ -1637,7 +1637,7 @@ const List: FC = () => {
 
   if (loading && !loadedInitial) {
     return (
-      <div className="flex flex-1 items-center justify-center">
+      <div className="flex flex-1 items-center justify-center bg-ant-layout">
         <Spin />
         {modals}
       </div>
@@ -1657,7 +1657,7 @@ const List: FC = () => {
 
     return (
       <div
-        className="flex flex-1 flex-col items-center justify-center gap-1"
+        className="flex flex-1 flex-col items-center justify-center gap-1 bg-ant-layout"
         data-tauri-drag-region
       >
         <Empty description={description} image={Empty.PRESENTED_IMAGE_SIMPLE} />
@@ -1673,7 +1673,7 @@ const List: FC = () => {
 
   return (
     <div
-      className="relative flex-1 overflow-hidden"
+      className="relative flex-1 overflow-hidden bg-ant-layout"
       onPointerLeave={handlePreviewAreaPointerLeave}
       role="listbox"
     >
@@ -1735,8 +1735,8 @@ const List: FC = () => {
 
     return (
       <div
-        className={cn("grid grid-cols-2 gap-2 px-3 pb-2", {
-          "pt-2": rowIndex === 0,
+        className={cn("grid grid-cols-2 gap-2 px-2.5 pb-2", {
+          "pt-1.5": rowIndex === 0,
         })}
       >
         {renderItemContent(leftIndex)}
@@ -2139,7 +2139,9 @@ const List: FC = () => {
     return (
       <div
         className={
-          viewMode === "grid" ? "min-w-0" : cn("px-3", { "pt-3": index !== 0 })
+          viewMode === "grid"
+            ? "min-w-0"
+            : cn("px-2.5", index === 0 ? "pt-1.5" : "pt-2")
         }
       >
         <ClipboardCard
@@ -2183,10 +2185,12 @@ const List: FC = () => {
       <div
         aria-hidden="true"
         className={
-          viewMode === "grid" ? "min-w-0" : cn("px-3", { "pt-3": index !== 0 })
+          viewMode === "grid"
+            ? "min-w-0"
+            : cn("px-2.5", index === 0 ? "pt-1.5" : "pt-2")
         }
       >
-        <div className="min-h-24 rounded-2 border border-ant-border-secondary bg-ant-fill-quaternary p-2">
+        <div className="min-h-24 rounded-2.5 border border-ant-border-secondary bg-ant-container p-2.5 shadow-xs">
           <div className="flex items-center gap-1 text-ant-secondary text-xs">
             <span className="size-4 rounded-1 bg-ant-fill-secondary" />
             <span className="h-3 w-16 rounded-1 bg-ant-fill-secondary" />
@@ -2572,7 +2576,7 @@ const TopItemList: FC<TopItemListProps> = (props) => {
   const { children, style } = props;
 
   return (
-    <div className="relative z-10 bg-ant-container" style={style}>
+    <div className="relative z-10 bg-ant-layout" style={style}>
       {children}
     </div>
   );

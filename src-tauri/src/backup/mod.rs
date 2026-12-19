@@ -1,6 +1,6 @@
-//! EcoPaste 历史备份包导出与接收壳识别。
+//! KlipKit 历史备份包导出与接收壳识别。
 //!
-//! `.ecopastebak` 有两种格式：明文模式是标准 ZIP；加密模式是 EcoPaste 自有容器。
+//! `.klipkitbak` 有两种格式：明文模式是标准 ZIP；加密模式是 KlipKit 自有容器（同时向后兼容读取 `.ecopastebak`）。
 
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Cursor, Read, Seek, Write};
@@ -27,10 +27,12 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::core::{AppError, Result};
 
-pub const BACKUP_EXTENSION: &str = "ecopastebak";
+pub const BACKUP_EXTENSION: &str = "klipkitbak";
+const LEGACY_BACKUP_EXTENSION: &str = "ecopastebak";
 pub const BACKUP_RECEIVED_EVENT: &str = "backup://received";
 
-const MAGIC: &[u8; 12] = b"ECOPASTEBAK1";
+const MAGIC: &[u8; 12] = b"KLIPKITBAK01";
+const LEGACY_MAGIC: &[u8; 12] = b"ECOPASTEBAK1";
 const ZIP_MAGIC: &[u8; 2] = b"PK";
 const HEADER_LEN_BYTES: usize = 4;
 const FORMAT_VERSION: u16 = 1;
@@ -214,7 +216,7 @@ struct BackupSourcePaths {
     settings_path: PathBuf,
 }
 
-/// 导出当前环境历史数据库、资源文件和设置为 `.ecopastebak` 备份包。
+/// 导出当前环境历史数据库、资源文件和设置为 `.klipkitbak` 备份包。
 pub async fn export_history_backup(
     app: &AppHandle,
     pool: &SqlitePool,
@@ -248,7 +250,7 @@ pub async fn export_history_backup(
     })
 }
 
-/// 从 `.ecopastebak` 导入历史和设置；合并写入当前库，覆盖热替换当前数据。
+/// 从 `.klipkitbak`（或历史 `.ecopastebak`）导入历史和设置；合并写入当前库，覆盖热替换当前数据。
 pub async fn import_history_backup(
     app: &AppHandle,
     db: &crate::db::DatabaseState,
@@ -272,7 +274,7 @@ pub async fn import_history_backup(
     }
 }
 
-/// 识别 `.ecopastebak` 文件头并返回容器模式；不解密、不导入。
+/// 识别 `.klipkitbak` / `.ecopastebak` 文件头并返回容器模式；不解密、不导入。
 pub fn inspect_backup_file(path: &Path) -> Result<BackupContainerMode> {
     ensure_backup_extension(path)?;
 
@@ -385,18 +387,21 @@ pub fn mark_app_ready(app: &AppHandle) {
     }
 }
 
-/// 从进程参数中查找 `.ecopastebak` 路径，供 Windows 文件关联和第二实例回调使用。
+/// 从进程参数中查找 `.klipkitbak` / `.ecopastebak` 路径，供 Windows 文件关联和第二实例回调使用。
 pub fn backup_path_from_args(args: &[String]) -> Option<PathBuf> {
     args.iter()
         .map(PathBuf::from)
         .find(|path| is_backup_path(path))
 }
 
-/// 判断路径是否看起来是 EcoPaste 备份包。
+/// 判断路径是否看起来是 KlipKit（或兼容的旧版）备份包。
 pub fn is_backup_path(path: &Path) -> bool {
     path.extension()
         .and_then(|value| value.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case(BACKUP_EXTENSION))
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case(BACKUP_EXTENSION)
+                || ext.eq_ignore_ascii_case(LEGACY_BACKUP_EXTENSION)
+        })
 }
 
 fn validate_password_options(
@@ -833,8 +838,8 @@ fn read_backup_payload(path: &Path, password: Option<&str>) -> Result<Vec<u8>> {
     if bytes.starts_with(ZIP_MAGIC) {
         return Ok(bytes);
     }
-    if !bytes.starts_with(MAGIC) {
-        return app_error("不是有效的 EcoPaste 备份文件");
+    if !bytes.starts_with(MAGIC) && !bytes.starts_with(LEGACY_MAGIC) {
+        return app_error("不是有效的 KlipKit 备份文件");
     }
 
     let mut cursor = Cursor::new(bytes.as_slice());
@@ -924,7 +929,7 @@ fn inspect_backup_reader<R: Read>(reader: &mut R) -> Result<BackupContainerMode>
     let read = reader
         .read(&mut magic)
         .context("failed to read backup magic")?;
-    if read >= MAGIC.len() && &magic == MAGIC {
+    if read >= MAGIC.len() && (&magic == MAGIC || &magic == LEGACY_MAGIC) {
         let header = read_container_header_after_magic(reader)?;
         return Ok(header.mode);
     }
@@ -932,7 +937,7 @@ fn inspect_backup_reader<R: Read>(reader: &mut R) -> Result<BackupContainerMode>
         return Ok(BackupContainerMode::Plain);
     }
 
-    app_error("不是有效的 EcoPaste 备份文件")
+    app_error("不是有效的 KlipKit 备份文件")
 }
 
 fn read_container_header_after_magic<R: Read>(reader: &mut R) -> Result<ContainerHeader> {
@@ -1478,14 +1483,45 @@ mod tests {
 
     #[test]
     fn backup_extension_validation_accepts_expected_suffix() {
-        let path = normalize_backup_path(PathBuf::from("demo.ecopastebak")).unwrap();
-        assert_eq!(path, PathBuf::from("demo.ecopastebak"));
+        let path = normalize_backup_path(PathBuf::from("demo.klipkitbak")).unwrap();
+        assert_eq!(path, PathBuf::from("demo.klipkitbak"));
+        assert!(is_backup_path(Path::new("legacy.ecopastebak")));
+        assert!(ensure_backup_extension(Path::new("legacy.ecopastebak")).is_ok());
     }
 
     #[test]
     fn backup_extension_validation_appends_missing_suffix() {
         let path = normalize_backup_path(PathBuf::from("demo")).unwrap();
-        assert_eq!(path, PathBuf::from("demo.ecopastebak"));
+        assert_eq!(path, PathBuf::from("demo.klipkitbak"));
+    }
+
+    #[test]
+    fn legacy_encrypted_magic_header_is_readable() {
+        let encrypted = encrypt_payload(b"hello", "password-123").unwrap();
+        let header_bytes = serde_json::to_vec(&encrypted.header).unwrap();
+        let header_len: u32 = header_bytes.len().try_into().unwrap();
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(LEGACY_MAGIC);
+        bytes.extend_from_slice(&header_len.to_le_bytes());
+        bytes.extend_from_slice(&header_bytes);
+        bytes.extend_from_slice(&encrypted.ciphertext);
+
+        let mut cursor = Cursor::new(bytes.as_slice());
+        assert_eq!(
+            inspect_backup_reader(&mut cursor).unwrap(),
+            BackupContainerMode::Encrypted
+        );
+
+        let mut payload_cursor = Cursor::new(&bytes[LEGACY_MAGIC.len()..]);
+        let header = read_container_header_after_magic(&mut payload_cursor).unwrap();
+        let plaintext = decrypt_payload(
+            &bytes[LEGACY_MAGIC.len() + HEADER_LEN_BYTES + header_bytes.len()..],
+            "password-123",
+            header.kdf.as_ref().unwrap(),
+            header.cipher.as_ref().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(plaintext, b"hello");
     }
 
     #[test]
@@ -1545,10 +1581,10 @@ mod tests {
         fs::write(resources.join("clipboard-images/origin/demo.png"), b"image").unwrap();
 
         let payload = root.join("payload.zip");
-        let target = root.join("backup.ecopastebak");
+        let target = root.join("backup.klipkitbak");
         let manifest = BackupManifest {
             format_version: FORMAT_VERSION,
-            app_name: "EcoPaste".to_owned(),
+            app_name: "KlipKit".to_owned(),
             app_version: "0.0.0".to_owned(),
             exported_at: Utc::now(),
             platform: "macos".to_owned(),

@@ -10,15 +10,15 @@ use crate::core::{AppError, Result};
 use crate::settings::{SettingsStore, Update as UpdateSettings, UpdateFrequency};
 
 const UPDATE_PROGRESS_EVENT: &str = "update://progress";
-const STABLE_ENDPOINT_ENV: &str = "ECOPASTE_UPDATE_ENDPOINT";
-const BETA_ENDPOINT_ENV: &str = "ECOPASTE_UPDATE_BETA_ENDPOINT";
-const NIGHTLY_ENDPOINT_ENV: &str = "ECOPASTE_UPDATE_NIGHTLY_ENDPOINT";
+const STABLE_ENDPOINT_ENV: &str = "KLIPKIT_UPDATE_ENDPOINT";
+const BETA_ENDPOINT_ENV: &str = "KLIPKIT_UPDATE_BETA_ENDPOINT";
+const NIGHTLY_ENDPOINT_ENV: &str = "KLIPKIT_UPDATE_NIGHTLY_ENDPOINT";
 const DEFAULT_STABLE_ENDPOINT: &str =
-    "https://github.com/cspyz/EcoPaste-Community/releases/latest/download/latest.json";
+    "https://github.com/cspyz/KlipKit/releases/latest/download/latest.json";
 const DEFAULT_BETA_ENDPOINT: &str =
-    "https://github.com/cspyz/EcoPaste-Community/releases/download/beta/latest.json";
+    "https://github.com/cspyz/KlipKit/releases/download/beta/latest.json";
 const DEFAULT_NIGHTLY_ENDPOINT: &str =
-    "https://github.com/cspyz/EcoPaste-Community/releases/download/nightly/latest.json";
+    "https://github.com/cspyz/KlipKit/releases/download/nightly/latest.json";
 const AUTO_CHECK_INITIAL_DELAY_SECONDS: u64 = 8;
 const AUTO_CHECK_SETTINGS_REFRESH_SECONDS: u64 = 60 * 60;
 const AUTO_CHECK_FAILURE_RETRY_SECONDS: u64 = 60 * 60;

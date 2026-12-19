@@ -12,12 +12,15 @@ export interface PreviewMeasuredSize {
  */
 export function useMeasuredPanelSize(
   ref: RefObject<HTMLDivElement | null>,
+  active: boolean,
 ): PreviewMeasuredSize {
   const [size, setSize] = useState<PreviewMeasuredSize>(
     PREVIEW_PANEL_FALLBACK_SIZE,
   );
 
   useEffect(() => {
+    if (!active) return;
+
     const node = ref.current;
     if (!node) return;
 
@@ -31,7 +34,7 @@ export function useMeasuredPanelSize(
     return () => {
       observer.disconnect();
     };
-  }, [ref]);
+  }, [active, ref]);
 
   useLayoutEffect(() => {
     const node = ref.current;

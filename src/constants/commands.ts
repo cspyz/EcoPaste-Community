@@ -86,6 +86,7 @@ export const TAURI_COMMAND = {
   POPUP_CLIPBOARD_ITEM_MENU: "popup_clipboard_item_menu",
   PREVIEW_TRANSFORM_TEXT: "preview_transform_text",
   PURGE_TRASHED_CLIPBOARD_ITEMS: "purge_trashed_clipboard_items",
+  READ_CLIPBOARD_IMAGE_DATA_URL: "read_clipboard_image_data_url",
   RECOGNIZE_CLIPBOARD_IMAGE_TEXT: "recognize_clipboard_image_text",
   RELEASE_WINDOW_KEEPALIVE: "release_window_keepalive",
   REMOVE_PASTE_STACK_ITEM: "remove_paste_stack_item",

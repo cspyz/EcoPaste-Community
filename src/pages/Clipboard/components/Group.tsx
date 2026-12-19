@@ -1,4 +1,5 @@
 import { useMount } from "ahooks";
+import { Badge } from "antd";
 import type { TFunction } from "i18next";
 import type {
   Dispatch,
@@ -11,20 +12,24 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSnapshot } from "valtio";
 import {
+  countTrashedClipboardItems,
   createClipboardGroup,
   deleteClipboardGroup,
   exportClipboardGroupTextsToFile,
   listClipboardGroups,
   openPreferenceWithHighlight,
   saveClipboardGroupToLocal,
+  showWindow,
   updateClipboardGroup,
 } from "@/commands";
 import ClipboardGroupIcon from "@/components/ClipboardGroupIcon";
 import ClipboardGroupModal from "@/components/ClipboardGroupModal";
 import Dropdown, { type DropdownMenuItems } from "@/components/Dropdown";
 import KeyHint from "@/components/KeyHint";
+import KlipKitLogo from "@/components/KlipKitLogo";
 import Tooltip from "@/components/Tooltip";
 import { TAURI_EVENT } from "@/constants/events";
+import { WINDOW_LABEL } from "@/constants/windows";
 import { useKeyboardEvent } from "@/hooks/useKeyboardEvent";
 import { useTauriListen } from "@/hooks/useTauriListen";
 import { clipboardDragState } from "@/stores/clipboardDrag";
@@ -114,22 +119,22 @@ const MORE_MENU_ACTION = {
 const CUSTOM_GROUPS_SETTING_ID = "organizing.customGroups";
 
 const GROUP_BUTTON_BASE_CLASS =
-  "flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-1.5 border-0 bg-transparent p-0 transition-colors";
+  "relative flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-2.5 border-0 bg-transparent p-0 transition-colors";
 const GROUP_ICON_BUTTON_CLASS = GROUP_BUTTON_BASE_CLASS;
-const GROUP_BUTTON_WIDTH = 24;
+const GROUP_BUTTON_SIZE = 32;
 const GROUP_BUTTON_GAP = 4;
 const GROUP_SEPARATOR_MARGIN = 4;
 
 /**
- * Header 下方的分组筛选栏：内置类型分组 + 自定义分组入口。
+ * 左侧窄轨分组导航栏：顶部品牌标志、内置筛选分类、自定义分组、底部回收站与偏好设置入口。
  */
 const Group: FC = () => {
   const { t } = useTranslation(["clipboard", "common"]);
-  const { category, groupId, range, viewMode } =
-    useSnapshot(clipboardViewState);
+  const { category, groupId, range } = useSnapshot(clipboardViewState);
   const drag = useSnapshot(clipboardDragState);
 
   const [customGroups, setCustomGroups] = useState<ClipboardGroupRecord[]>([]);
+  const [trashCount, setTrashCount] = useState(0);
   const [modalOpen, setModalOpen] = useState(false);
   const [modalMode, setModalMode] = useState<GroupModalMode>("create");
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
@@ -179,10 +184,20 @@ const Group: FC = () => {
   };
 
   /**
-   * 首次挂载时拉取分组。
+   * 首次挂载时拉取分组与回收站数量。
    */
+  const loadTrashCount = async () => {
+    try {
+      const next = await countTrashedClipboardItems();
+      setTrashCount(next);
+    } catch {
+      // 错误提示与日志已由 commands 层统一收口。
+    }
+  };
+
   useMount(() => {
     void loadGroups();
+    void loadTrashCount();
   });
 
   /**
@@ -190,6 +205,7 @@ const Group: FC = () => {
    */
   const handleGroupsUpdated = () => {
     void loadGroups();
+    void loadTrashCount();
   };
 
   useTauriListen(TAURI_EVENT.CLIPBOARD_GROUPS_UPDATED, handleGroupsUpdated);
@@ -202,6 +218,7 @@ const Group: FC = () => {
     refreshTimerRef.current = window.setTimeout(() => {
       refreshTimerRef.current = null;
       void loadGroups();
+      void loadTrashCount();
     }, 120);
   });
 
@@ -548,10 +565,14 @@ const Group: FC = () => {
   };
 
   /**
-   * 切换列表 / 双列瀑布视图。
+   * 打开回收站或偏好设置。
    */
-  const handleToggleViewMode = () => {
-    clipboardViewState.viewMode = viewMode === "grid" ? "list" : "grid";
+  const handleOpenTrash = () => {
+    clipboardViewState.trashModalOpen = true;
+  };
+
+  const handleOpenPreference = () => {
+    void showWindow(WINDOW_LABEL.PREFERENCE);
   };
 
   /**
@@ -676,15 +697,21 @@ const Group: FC = () => {
         }}
         onOpenChange={handleMoreMenuOpenChange}
         open={moreMenuOpen}
-        tooltip={drag.active ? false : t("clipboard:groups.more")}
+        placement="topRight"
+        tooltip={
+          drag.active
+            ? false
+            : { placement: "right", title: t("clipboard:groups.more") }
+        }
         trigger={["click"]}
       >
         <button
           className={cn(GROUP_BUTTON_BASE_CLASS, {
-            "bg-ant-blue-1 text-ant-primary":
+            "bg-ant-primary text-ant-light-solid":
               moreDropActive && !moreButtonSelected,
-            "bg-ant-primary text-ant-light-solid": moreButtonSelected,
-            "text-ant-secondary hover:bg-ant-fill-tertiary":
+            "bg-ant-primary-bg text-ant-primary":
+              moreButtonSelected && !moreDropActive,
+            "text-ant-secondary hover:bg-ant-fill-tertiary hover:text-ant-text":
               !moreButtonSelected && !moreDropActive,
           })}
           data-group-more-trigger="true"
@@ -710,13 +737,14 @@ const Group: FC = () => {
           items: createMenuItems,
           onClick: handleMoreMenuClick,
         }}
-        tooltip={t("clipboard:groups.add")}
+        placement="topRight"
+        tooltip={{ placement: "right", title: t("clipboard:groups.add") }}
         trigger={["contextMenu"]}
       >
         <button
           className={cn(
             GROUP_BUTTON_BASE_CLASS,
-            "text-ant-secondary hover:bg-ant-fill-tertiary",
+            "text-ant-secondary hover:bg-ant-fill-tertiary hover:text-ant-text",
           )}
           onClick={handleCreateGroupAction}
           type="button"
@@ -781,23 +809,34 @@ const Group: FC = () => {
     const { icon, label, selected, showShortcutHint, type, value } = options;
 
     return (
-      <Tooltip key={`${type}:${value}`} title={label}>
+      <Tooltip key={`${type}:${value}`} placement="right" title={label}>
         <button
           className={cn(GROUP_ICON_BUTTON_CLASS, {
-            "bg-ant-primary text-ant-light-solid": selected,
-            "text-ant-secondary hover:bg-ant-fill-tertiary": !selected,
+            "bg-ant-primary-bg text-ant-primary": selected,
+            "text-ant-secondary hover:bg-ant-fill-tertiary hover:text-ant-text":
+              !selected,
           })}
           data-type={type}
           data-value={value}
           onClick={handleGroupClick}
           type="button"
         >
+          {selected ? (
+            <span
+              aria-hidden
+              className="absolute top-1.5 bottom-1.5 -left-2 w-0.75 rounded-r bg-ant-primary"
+            />
+          ) : null}
           {showShortcutHint ? (
             <KeyHint hintKey="Q">
-              <ClipboardGroupIcon icon={icon} selected={selected} />
+              <ClipboardGroupIcon
+                icon={icon}
+                inheritColor
+                selected={selected}
+              />
             </KeyHint>
           ) : (
-            <ClipboardGroupIcon icon={icon} selected={selected} />
+            <ClipboardGroupIcon icon={icon} inheritColor selected={selected} />
           )}
         </button>
       </Tooltip>
@@ -806,9 +845,23 @@ const Group: FC = () => {
 
   return (
     <>
-      <div className="flex items-center gap-1 px-3 pb-2" data-tauri-drag-region>
+      <aside
+        className="flex h-full w-12 shrink-0 flex-col items-center border-ant-border-secondary border-r bg-ant-container py-2"
+        data-tauri-drag-region
+      >
         <div
-          className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden"
+          className="mb-1.5 flex size-8 shrink-0 items-center justify-center"
+          data-tauri-drag-region
+        >
+          <Tooltip placement="right" title="KlipKit">
+            <div className="flex items-center justify-center">
+              <KlipKitLogo size={26} />
+            </div>
+          </Tooltip>
+        </div>
+
+        <div
+          className="flex min-h-0 w-full flex-1 flex-col items-center gap-1 overflow-hidden"
           data-tauri-drag-region
           ref={toolbarRef}
         >
@@ -817,23 +870,24 @@ const Group: FC = () => {
           {CATEGORY_GROUP_OPTIONS.map(renderCategoryButton)}
           {hasCustomGroups ? (
             <Tooltip
+              placement="right"
               title={drag.active ? false : t("clipboard:groups.ungrouped")}
             >
               <button
                 aria-label={t("clipboard:groups.ungrouped")}
                 className={cn(GROUP_ICON_BUTTON_CLASS, {
-                  "bg-ant-primary text-ant-light-solid":
+                  "bg-ant-primary-bg text-ant-primary":
                     groupId === UNGROUPED_FILTER_ID &&
                     !(
                       drag.active && drag.hoveredGroupId === UNGROUPED_FILTER_ID
                     ),
-                  "border border-ant-primary border-dashed bg-ant-blue-1 text-ant-primary":
+                  "border border-ant-primary border-dashed bg-ant-primary-bg text-ant-primary":
                     drag.active &&
                     drag.hoveredGroupId !== UNGROUPED_FILTER_ID &&
                     groupId !== UNGROUPED_FILTER_ID,
-                  "scale-110 bg-ant-primary text-ant-light-solid shadow-sm":
+                  "scale-105 bg-ant-primary text-ant-light-solid shadow-sm":
                     drag.active && drag.hoveredGroupId === UNGROUPED_FILTER_ID,
-                  "text-ant-secondary hover:bg-ant-fill-tertiary":
+                  "text-ant-secondary hover:bg-ant-fill-tertiary hover:text-ant-text":
                     groupId !== UNGROUPED_FILTER_ID && !drag.active,
                 })}
                 data-group-drop-id={UNGROUPED_FILTER_ID}
@@ -842,8 +896,18 @@ const Group: FC = () => {
                 onClick={handleGroupClick}
                 type="button"
               >
+                {groupId === UNGROUPED_FILTER_ID &&
+                !(
+                  drag.active && drag.hoveredGroupId === UNGROUPED_FILTER_ID
+                ) ? (
+                  <span
+                    aria-hidden
+                    className="absolute top-1.5 bottom-1.5 -left-2 w-0.75 rounded-r bg-ant-primary"
+                  />
+                ) : null}
                 <ClipboardGroupIcon
                   icon="i-lucide:inbox"
+                  inheritColor
                   selected={
                     groupId === UNGROUPED_FILTER_ID ||
                     (drag.active && drag.hoveredGroupId === UNGROUPED_FILTER_ID)
@@ -855,7 +919,7 @@ const Group: FC = () => {
           <GroupSeparator separatorRef={customGroupAnchorRef} />
 
           {inlineCustomGroups.length > 0 && (
-            <div className="flex min-w-0 shrink-0 items-center gap-1 overflow-hidden">
+            <div className="flex min-h-0 w-full shrink-0 flex-col items-center gap-1 overflow-hidden">
               {inlineCustomGroups.map((record) => {
                 const selected = groupId === record.id;
                 const isDropTarget = drag.active;
@@ -869,22 +933,26 @@ const Group: FC = () => {
                       items: groupMenuItems,
                       onClick: handleGroupMenuClick,
                     }}
+                    placement="bottomLeft"
                     tooltip={
                       drag.active
                         ? false
-                        : `${record.name} (${record.itemCount})`
+                        : {
+                            placement: "right",
+                            title: `${record.name} (${record.itemCount})`,
+                          }
                     }
                     trigger={["contextMenu"]}
                   >
                     <button
                       className={cn(GROUP_ICON_BUTTON_CLASS, {
-                        "bg-ant-primary text-ant-light-solid":
+                        "bg-ant-primary-bg text-ant-primary":
                           selected && !isDropHovered,
-                        "border border-ant-primary border-dashed bg-ant-blue-1 text-ant-primary":
+                        "border border-ant-primary border-dashed bg-ant-primary-bg text-ant-primary":
                           isDropTarget && !isDropHovered && !selected,
-                        "scale-110 bg-ant-primary text-ant-light-solid shadow-sm":
+                        "scale-105 bg-ant-primary text-ant-light-solid shadow-sm":
                           isDropHovered,
-                        "text-ant-secondary hover:bg-ant-fill-tertiary":
+                        "text-ant-secondary hover:bg-ant-fill-tertiary hover:text-ant-text":
                           !selected && !isDropTarget,
                       })}
                       data-group-drop-id={record.id}
@@ -894,8 +962,15 @@ const Group: FC = () => {
                       onContextMenu={handleCustomGroupContextMenu}
                       type="button"
                     >
+                      {selected && !isDropHovered ? (
+                        <span
+                          aria-hidden
+                          className="absolute top-1.5 bottom-1.5 -left-2 w-0.75 rounded-r bg-ant-primary"
+                        />
+                      ) : null}
                       <ClipboardGroupIcon
                         icon={record.icon}
+                        inheritColor
                         selected={selected || isDropHovered}
                       />
                     </button>
@@ -909,38 +984,46 @@ const Group: FC = () => {
           {renderCreateButton()}
         </div>
 
-        <Tooltip
-          title={t(
-            viewMode === "grid"
-              ? "clipboard:groups.switchToListView"
-              : "clipboard:groups.switchToGridView",
-          )}
-        >
-          <button
-            aria-label={t(
-              viewMode === "grid"
-                ? "clipboard:groups.switchToListView"
-                : "clipboard:groups.switchToGridView",
-            )}
-            className={cn(
-              GROUP_BUTTON_BASE_CLASS,
-              viewMode === "grid"
-                ? "bg-ant-primary text-ant-light-solid"
-                : "text-ant-secondary hover:bg-ant-fill-tertiary",
-            )}
-            onClick={handleToggleViewMode}
-            type="button"
+        <div className="mt-1 flex w-full shrink-0 flex-col items-center gap-1 border-ant-border-secondary border-t pt-1.5">
+          <Tooltip placement="right" title={t("clipboard:footer.trash")}>
+            <Badge
+              count={trashCount}
+              offset={[-4, 4]}
+              overflowCount={99}
+              size="small"
+            >
+              <button
+                aria-label={t("clipboard:footer.trash")}
+                className={cn(
+                  GROUP_BUTTON_BASE_CLASS,
+                  "text-ant-secondary hover:bg-ant-fill-tertiary hover:text-ant-text",
+                )}
+                onClick={handleOpenTrash}
+                type="button"
+              >
+                <i aria-hidden className="i-lucide:trash-2 text-base!" />
+              </button>
+            </Badge>
+          </Tooltip>
+
+          <Tooltip
+            placement="right"
+            title={t("clipboard:header.openPreference")}
           >
-            <i
-              aria-hidden
-              className={cn("text-sm!", {
-                "i-lucide:layout-grid": viewMode !== "grid",
-                "i-lucide:list": viewMode === "grid",
-              })}
-            />
-          </button>
-        </Tooltip>
-      </div>
+            <button
+              aria-label={t("clipboard:header.openPreference")}
+              className={cn(
+                GROUP_BUTTON_BASE_CLASS,
+                "text-ant-secondary hover:bg-ant-fill-tertiary hover:text-ant-text",
+              )}
+              onClick={handleOpenPreference}
+              type="button"
+            >
+              <i aria-hidden className="i-lucide:settings text-base!" />
+            </button>
+          </Tooltip>
+        </div>
+      </aside>
 
       <ClipboardGroupModal
         group={editingGroup}
@@ -962,7 +1045,7 @@ const GroupSeparator: FC<GroupSeparatorProps> = (props) => {
   return (
     <span
       aria-hidden
-      className="mx-1 h-4 w-px shrink-0 bg-ant-split"
+      className="my-1 h-px w-6 shrink-0 bg-ant-split"
       ref={separatorRef}
     />
   );
@@ -996,7 +1079,7 @@ const OverflowGroupMenuLabel: FC<OverflowGroupMenuLabelProps> = (props) => {
         className={cn(
           "flex min-w-32 items-center gap-2 rounded-1 px-1 py-0.5",
           {
-            "bg-ant-blue-1 text-ant-primary": dropHovered,
+            "bg-ant-primary-bg text-ant-primary": dropHovered,
           },
         )}
         data-group-drop-id={record.id}
@@ -1057,7 +1140,7 @@ function commitVisibleCustomGroupCount(
 }
 
 /**
- * 按整条分组栏剩余宽度计算自定义分组可显示数量。
+ * 按纵向分组栏剩余高度计算自定义分组可显示数量。
  */
 function computeCustomGroupCapacity(
   toolbar: HTMLDivElement,
@@ -1066,21 +1149,21 @@ function computeCustomGroupCapacity(
   const toolbarRect = toolbar.getBoundingClientRect();
   const customRect = customAnchor.getBoundingClientRect();
   const customStart =
-    customRect.right -
-    toolbarRect.left +
+    customRect.bottom -
+    toolbarRect.top +
     GROUP_SEPARATOR_MARGIN +
     GROUP_BUTTON_GAP;
-  const actionSlotWidth = GROUP_BUTTON_GAP + GROUP_BUTTON_WIDTH;
-  const availableWidth = Math.max(
+  const actionSlotHeight = GROUP_BUTTON_GAP + GROUP_BUTTON_SIZE;
+  const availableHeight = Math.max(
     0,
-    toolbar.clientWidth - customStart - actionSlotWidth,
+    toolbar.clientHeight - customStart - actionSlotHeight,
   );
 
   return Math.max(
     0,
     Math.floor(
-      (availableWidth + GROUP_BUTTON_GAP) /
-        (GROUP_BUTTON_WIDTH + GROUP_BUTTON_GAP),
+      (availableHeight + GROUP_BUTTON_GAP) /
+        (GROUP_BUTTON_SIZE + GROUP_BUTTON_GAP),
     ),
   );
 }

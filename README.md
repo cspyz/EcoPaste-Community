@@ -1,15 +1,15 @@
 <div align="center">
-  <img src="./public/logo.png" alt="EcoPaste" width="96" height="96" />
+  <img src="./public/logo.png" alt="KlipKit" width="96" height="96" />
 
-  # EcoPaste (Enhanced v1.2.0)
+  # KlipKit
 
-  **A local-first clipboard manager for Windows and macOS — enhanced derivative with rich productivity tools and stability fixes.**
+  **A local-first clipboard manager for Windows and macOS — independent edition with rich productivity tools and stability fixes.**
 
   English | [简体中文](./README.zh-CN.md)
 
   <br />
 
-  <img alt="Version 1.2.0" src="https://img.shields.io/badge/Version-1.2.0-blue?style=flat-square" />
+  <img alt="Version 1.0.0" src="https://img.shields.io/badge/Version-1.0.0-blue?style=flat-square" />
   <img alt="Tauri v2" src="https://img.shields.io/badge/Tauri-v2-24c8db?style=flat-square" />
   <img alt="Rust first" src="https://img.shields.io/badge/Rust-first-b7410e?style=flat-square" />
   <img alt="React 19" src="https://img.shields.io/badge/React-19-61dafb?style=flat-square" />
@@ -18,20 +18,20 @@
   <img alt="License Apache-2.0" src="https://img.shields.io/badge/License-Apache--2.0-green?style=flat-square" />
 </div>
 
-> **Unofficial Community Edition**
-> This build is independently maintained by cspyz and is **not affiliated with, sponsored by, or endorsed by** the original author ayangweb or the EcoPasteHub organization. The project name and logo are used solely for attribution; the Apache-2.0 license grants no trademark rights. For the official release, please use [ayangweb/EcoPaste](https://github.com/ayangweb/EcoPaste).
+> **Independent Brand & Upstream Attribution**
+> KlipKit is independently developed and maintained by cspyz and is **not affiliated with, sponsored by, or endorsed by** the upstream EcoPaste author ayangweb or the EcoPasteHub organization.
 >
-> Because the app identifier (`com.cspyz.ecopaste`) differs from the official one (`com.ayangweb.eco-paste`), both builds can coexist on the same machine without overwriting each other, and each keeps its own data directory. To migrate from the official build, export a backup and import it here.
+> Because KlipKit uses its own app identifier (`com.cspyz.klipkit`) and `.klipkitbak` backup format (with read-only import support for legacy `.ecopastebak` backups and onboarding migration from EcoPaste), it can coexist side-by-side without overwriting existing data.
 
 ## About & Upstream Attribution
 
-This repository is an enhanced derivative based on the open-source project **[ayangweb/EcoPaste](https://github.com/ayangweb/EcoPaste)** (`v1.1.0`), distributed under the [Apache License 2.0](./LICENSE) with full upstream copyright and notice preserved in [NOTICE](./NOTICE).
+This project is built upon the open-source **[ayangweb/EcoPaste](https://github.com/ayangweb/EcoPaste)** (`v1.1.0`) codebase under the [Apache License 2.0](./LICENSE), with upstream copyright and attribution preserved in [NOTICE](./NOTICE).
 
-EcoPaste uses a **Rust-first Tauri v2 + React 19** architecture: clipboard monitoring, SQLite FTS5 indexing, deduplication, secret redaction, image processing, global shortcuts, and native OS integration run in Rust, while the React frontend focuses on virtualized rendering, keyboard/pointer ergonomics, and secondary tool windows.
+KlipKit uses a **Rust-first Tauri v2 + React 19** architecture: clipboard monitoring, SQLite FTS5 indexing, deduplication, secret redaction, image processing, global shortcuts, and native OS integration run in Rust, while the React frontend focuses on virtualized rendering, keyboard/pointer ergonomics, and secondary tool windows.
 
 ---
 
-## What's New in v1.2.0 (Over Upstream v1.1.0)
+## What's New in KlipKit v1.0.0 (Over Upstream EcoPaste v1.1.0)
 
 ### 1. Multi-Select, Group Organization & Local Export
 - **Save Group / Selected Items to Local Folder**: Right-click any group or use batch selection to export images and files directly to a chosen local directory (remembers your last export path and offers a one-click "Open Folder" shortcut).
@@ -94,7 +94,7 @@ EcoPaste uses a **Rust-first Tauri v2 + React 19** architecture: clipboard monit
 
 - **Local-First Storage**: Keeps history text, thumbnails, SQLite FTS5 database, icons, and settings locally, with configurable storage directory migration.
 - **Rich Format Support**: Captures plain text, HTML, RTF, images, file paths, and CSS colors (with HEX/RGB/HSL quick copy), plus dedicated preview and native drag-out to external apps.
-- **Privacy & Encrypted Backups**: Automatically filters or redacts high-confidence secrets (private keys, service tokens, AWS keys, JWTs) and supports encrypted `.ecopastebak` full history export/import with merge or overwrite restore.
+- **Privacy & Encrypted Backups**: Automatically filters or redacts high-confidence secrets (private keys, service tokens, AWS keys, JWTs) and supports encrypted `.klipkitbak` full history export/import (plus legacy `.ecopastebak` import compatibility) with merge or overwrite restore.
 
 ---
 
@@ -136,7 +136,7 @@ The following three are customizable in Preferences and unbound by default: past
 ## Installation & Building from Source
 
 ### Option 1: Prebuilt Installer
-Download the installer from **GitHub Releases** (Windows NSIS setup: `EcoPaste_1.2.0_x64-setup.exe`).
+Download the installer from **GitHub Releases** (Windows NSIS setup: `KlipKit_1.0.0_x64-setup.exe`).
 
 ### Option 2: Build from Source
 #### Prerequisites
@@ -181,4 +181,4 @@ pnpm tauri build --bundles nsis
 
 ## License
 
-EcoPaste is licensed under the [Apache License 2.0](./LICENSE). See [NOTICE](./NOTICE) for attribution and modification details.
+KlipKit is licensed under the [Apache License 2.0](./LICENSE). See [NOTICE](./NOTICE) for attribution and modification details.

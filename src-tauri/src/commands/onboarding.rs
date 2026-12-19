@@ -633,6 +633,7 @@ fn default_legacy_data_candidates() -> Vec<PathBuf> {
     {
         if let Some(home) = std::env::var_os("HOME") {
             let base = PathBuf::from(home).join("Library/Application Support");
+            candidates.push(base.join("com.cspyz.ecopaste"));
             candidates.push(base.join("com.ayangweb.EcoPaste"));
             candidates.push(base.join("EcoPaste"));
         }
@@ -642,6 +643,7 @@ fn default_legacy_data_candidates() -> Vec<PathBuf> {
     {
         if let Some(app_data) = std::env::var_os("APPDATA") {
             let base = PathBuf::from(app_data);
+            candidates.push(base.join("com.cspyz.ecopaste"));
             candidates.push(base.join("com.ayangweb.EcoPaste"));
             candidates.push(base.join("EcoPaste"));
         }

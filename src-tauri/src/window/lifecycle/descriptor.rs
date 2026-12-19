@@ -48,8 +48,9 @@ pub struct WindowDescriptor {
     pub emits_lifecycle: bool,
     /// 保留 / 销毁策略。
     pub retain_policy: RetainPolicy,
-    /// 按需重建函数。`DestroyWhenIdle` 窗口被销毁后由各自打开入口用它重新建窗；
-    /// `Permanent` 窗口无需重建，为 `None`。
+    /// 按需重建/懒加载建窗函数。`DestroyWhenIdle` 窗口被销毁后由各自打开入口用它重新建窗；
+    /// `Permanent` 窗口如不随启动预创建（如 `image-viewer`）也可提供 `Some(build_fn)`，
+    /// 由首次打开时按需建窗、后续隐藏常驻；随启动预创建的为 `None`。
     pub build: Option<fn(&AppHandle) -> Result<()>>,
 }
 
@@ -88,7 +89,7 @@ static DESCRIPTORS: &[WindowDescriptor] = &[
     WindowDescriptor {
         label: IMAGE_VIEWER_WINDOW_LABEL,
         emits_lifecycle: true,
-        retain_policy: RetainPolicy::DestroyWhenIdle,
+        retain_policy: RetainPolicy::Permanent,
         build: Some(build_image_viewer_window),
     },
     #[cfg(target_os = "windows")]

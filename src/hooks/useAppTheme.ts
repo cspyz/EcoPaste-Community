@@ -3,11 +3,33 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { useMount, useUnmount } from "ahooks";
 import { type ThemeConfig, theme } from "antd";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Theme as SettingsTheme } from "@/types/settings";
+import type { AccentColor, Theme as SettingsTheme } from "@/types/settings";
 import { log } from "@/utils/log";
 
 type ResolvedTheme = "light" | "dark";
 type NativeTheme = ResolvedTheme | null;
+
+const ACCENT_PALETTE: Record<AccentColor, { dark: string; light: string }> = {
+  graphite: { dark: "#94A3B8", light: "#334155" },
+  indigo: { dark: "#818CF8", light: "#4F46E5" },
+  teal: { dark: "#2DD4BF", light: "#0D9488" },
+  vermilion: { dark: "#FB923C", light: "#EA580C" },
+};
+
+const SURFACE_TOKENS = {
+  dark: {
+    colorBgContainer: "#1D2028",
+    colorBgElevated: "#23262F",
+    colorBgLayout: "#121317",
+    colorFillTertiary: "#23262F",
+  },
+  light: {
+    colorBgContainer: "#FFFFFF",
+    colorBgElevated: "#FFFFFF",
+    colorBgLayout: "#F3F4F7",
+    colorFillTertiary: "#EEF0F4",
+  },
+} as const;
 
 /**
  * 根据用户设置与系统偏好解析当前实际主题。
@@ -54,18 +76,36 @@ const syncTauriWindowTheme = async (
 };
 
 /**
- * 解析应用主题并同步系统主题变化、html class 与 Ant Design token 算法。
+ * 解析应用主题并同步系统主题变化、html class / data-accent 与 Ant Design token 算法。
  */
-export const useAppTheme = (mode: SettingsTheme): ThemeConfig => {
+export const useAppTheme = (
+  mode: SettingsTheme,
+  accentColor: AccentColor = "indigo",
+): ThemeConfig => {
   const themeUnlistenRef = useRef<UnlistenFn | null>(null);
   const themeMountedRef = useRef(false);
   const [systemTheme, setSystemTheme] = useState<ResolvedTheme>("light");
   const resolvedTheme = resolveTheme(mode, systemTheme);
   const algorithm =
     resolvedTheme === "dark" ? theme.darkAlgorithm : theme.defaultAlgorithm;
+  const resolvedAccent = ACCENT_PALETTE[accentColor] ?? ACCENT_PALETTE.indigo;
   const antdTheme = useMemo(() => {
-    return { algorithm };
-  }, [algorithm]);
+    const surface = SURFACE_TOKENS[resolvedTheme];
+    const colorPrimary =
+      resolvedTheme === "dark" ? resolvedAccent.dark : resolvedAccent.light;
+
+    return {
+      algorithm,
+      token: {
+        borderRadius: 10,
+        colorBgContainer: surface.colorBgContainer,
+        colorBgElevated: surface.colorBgElevated,
+        colorBgLayout: surface.colorBgLayout,
+        colorFillTertiary: surface.colorFillTertiary,
+        colorPrimary,
+      },
+    };
+  }, [algorithm, resolvedAccent, resolvedTheme]);
 
   /**
    * 接收 Tauri 系统主题变化事件，驱动 `auto` 模式的实际主题。
@@ -121,7 +161,8 @@ export const useAppTheme = (mode: SettingsTheme): ThemeConfig => {
     const root = document.documentElement;
     root.classList.toggle("dark", resolvedTheme === "dark");
     root.classList.toggle("light", resolvedTheme === "light");
-  }, [resolvedTheme]);
+    root.dataset.accent = accentColor;
+  }, [accentColor, resolvedTheme]);
 
   useEffect(() => {
     let stale = false;

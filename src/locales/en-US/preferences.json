@@ -1,9 +1,6 @@
 {
   "about": {
-    "checkUpdates": "Check for updates",
-    "sponsor": "Sponsor",
-    "sponsorHint": "If EcoPaste helps your workflow, you can support the project.",
-    "sponsorQrAlt": "Sponsor QR code"
+    "checkUpdates": "Check for updates"
   },
   "autoBackup": {
     "backupCreated": "Auto backup saved: {{path}}",
@@ -44,7 +41,7 @@
     "export": {
       "confirmPassword": "Confirm password",
       "confirmRequired": "Enter the backup password again",
-      "encryptedHint": "The backup will be encrypted with this password. EcoPaste will not save it, and forgotten passwords cannot be recovered.",
+      "encryptedHint": "The backup will be encrypted with this password. KlipKit will not save it, and forgotten passwords cannot be recovered.",
       "modeEncrypted": "Encrypted backup (Recommended)",
       "modePlain": "Plain backup",
       "ok": "Choose Save Location",
@@ -58,11 +55,11 @@
       "plainConfirmRequired": "Confirm the plain backup risk",
       "plainWarning": "Anyone with the file can read the backup contents directly.",
       "plainWarningTitle": "Plain backups are not password protected",
-      "title": "Export EcoPaste Backup"
+      "title": "Export KlipKit Backup"
     },
-    "fileFilter": "EcoPaste Backup",
+    "fileFilter": "KlipKit Backup",
     "import": {
-      "fileFallback": "EcoPaste backup file",
+      "fileFallback": "KlipKit backup file",
       "ok": "Import",
       "overwriteConfirm": "I have read the warning and confirm overwriting current data",
       "overwriteConfirmRequired": "Confirm the overwrite import risk",
@@ -71,11 +68,11 @@
       "overwriteWarning": "Overwrite import replaces the selected current data immediately. Merge import is safer for everyday recovery; use overwrite only when the backup should become the source of truth.",
       "password": "Backup password",
       "passwordRequired": "Enter the backup password",
-      "pickTitle": "Choose EcoPaste Backup",
+      "pickTitle": "Choose KlipKit Backup",
       "strategy": "Import mode",
       "strategyMerge": "Merge Import",
       "strategyOverwrite": "Overwrite Import",
-      "title": "Import EcoPaste Backup",
+      "title": "Import KlipKit Backup",
       "typeEncrypted": "Encrypted backup, password required",
       "typePlain": "Unencrypted backup"
     },
@@ -122,7 +119,7 @@
         "title": "Appearance & Language"
       },
       "backup": {
-        "description": "Export or import EcoPaste backup packages.",
+        "description": "Export or import KlipKit backup packages.",
         "title": "Backup & Migration"
       },
       "capture": {
@@ -181,16 +178,12 @@
       "about": {
         "checkUpdates": {
           "controlLabel": "Check",
-          "description": "Check whether a new EcoPaste version is available.",
+          "description": "Check whether a new KlipKit version is available.",
           "title": "Check for Updates"
         },
         "github": {
           "controlLabel": "Open",
           "title": "GitHub"
-        },
-        "sponsor": {
-          "description": "If EcoPaste helps your workflow, you can support the project.",
-          "title": "Sponsor"
         }
       },
       "actions": {
@@ -225,6 +218,16 @@
         }
       },
       "appearance": {
+        "accentColor": {
+          "description": "Choose the accent color used for active selections and interactive controls.",
+          "options": {
+            "graphite": "Graphite",
+            "indigo": "Indigo",
+            "teal": "Teal",
+            "vermilion": "Vermilion"
+          },
+          "title": "Accent Color"
+        },
         "compactMode": {
           "description": "Reduce card padding and spacing to show more records per screen.",
           "title": "Compact List Density"
@@ -238,7 +241,7 @@
           "title": "Maximum Image Height"
         },
         "language": {
-          "description": "Switch the EcoPaste interface language.",
+          "description": "Switch the KlipKit interface language.",
           "options": {
             "en-US": "English",
             "zh-CN": "简体中文"
@@ -287,12 +290,12 @@
         },
         "exportHistory": {
           "controlLabel": "Export",
-          "description": "Export a .ecopastebak backup, encrypted with a password by default.",
+          "description": "Export a .klipkitbak backup, encrypted with a password by default.",
           "title": "Export Backup"
         },
         "importHistory": {
           "controlLabel": "Import",
-          "description": "Import a .ecopastebak backup, with merge or overwrite recovery.",
+          "description": "Import a .klipkitbak backup (compatible with legacy backup formats), with merge or overwrite recovery.",
           "title": "Import Backup"
         },
         "runAutoBackupNow": {
@@ -344,7 +347,7 @@
           "title": "Capture Order"
         },
         "recordInternalCopy": {
-          "description": "When off (default), no copy or paste performed inside EcoPaste creates duplicate history entries. When on, newly derived copies (OCR, crop/annotate, merge, text selection Ctrl+C) are saved while replaying existing items remains deduplicated.",
+          "description": "When off (default), no copy or paste performed inside KlipKit creates duplicate history entries. When on, newly derived copies (OCR, crop/annotate, merge, text selection Ctrl+C) are saved while replaying existing items remains deduplicated.",
           "title": "Record In-App Copies"
         },
         "rtf": {
@@ -358,26 +361,26 @@
       },
       "control": {
         "autoStart": {
-          "description": "Start EcoPaste automatically after logging in.",
+          "description": "Start KlipKit automatically after logging in.",
           "macos": {
-            "description": "Start EcoPaste automatically after login.",
+            "description": "Start KlipKit automatically after login.",
             "title": "Launch at Login"
           },
           "title": "Launch at Login",
           "windows": {
-            "description": "Start EcoPaste automatically after login.",
+            "description": "Start KlipKit automatically after login.",
             "title": "Launch at Startup"
           }
         },
         "dockIcon": {
-          "description": "Show the EcoPaste icon in the system desktop bar.",
+          "description": "Show the KlipKit icon in the system desktop bar.",
           "macos": {
-            "description": "Show the EcoPaste icon in the Dock.",
+            "description": "Show the KlipKit icon in the Dock.",
             "title": "Dock Icon"
           },
           "title": "Desktop Bar Icon",
           "windows": {
-            "description": "Show the EcoPaste icon in the taskbar.",
+            "description": "Show the KlipKit icon in the taskbar.",
             "title": "Taskbar Icon"
           }
         },
@@ -387,14 +390,14 @@
           "title": "Reopen Onboarding"
         },
         "trayIcon": {
-          "description": "Show the EcoPaste icon in the system status area.",
+          "description": "Show the KlipKit icon in the system status area.",
           "macos": {
-            "description": "Show the EcoPaste icon in the menu bar.",
+            "description": "Show the KlipKit icon in the menu bar.",
             "title": "Menu Bar Icon"
           },
           "title": "Status Area Icon",
           "windows": {
-            "description": "Show the EcoPaste icon in the system tray.",
+            "description": "Show the KlipKit icon in the system tray.",
             "title": "System Tray Icon"
           }
         }
@@ -567,7 +570,7 @@
           "title": "Accessibility Permission"
         },
         "adminRestartConfirm": {
-          "content": "EcoPaste needs to restart with administrator privileges for this change to take effect. Windows may show a User Account Control prompt.",
+          "content": "KlipKit needs to restart with administrator privileges for this change to take effect. Windows may show a User Account Control prompt.",
           "ok": "Restart",
           "title": "Restart required"
         },
@@ -576,7 +579,7 @@
           "title": "Full Disk Access Permission"
         },
         "runAsAdministrator": {
-          "description": "Used to restart EcoPaste with administrator privileges and keep future launches elevated when needed.",
+          "description": "Used to restart KlipKit with administrator privileges and keep future launches elevated when needed.",
           "title": "Run as Administrator"
         }
       },
@@ -660,7 +663,7 @@
           "title": "Pause / Resume Capture"
         },
         "winV": {
-          "description": "Press Win+V to summon EcoPaste instead of the Windows clipboard history panel.",
+          "description": "Press Win+V to summon KlipKit instead of the Windows clipboard history panel.",
           "title": "Take Over Win+V"
         }
       },
@@ -682,7 +685,7 @@
       },
       "updates": {
         "autoCheck": {
-          "description": "Periodically check whether a new EcoPaste version is available.",
+          "description": "Periodically check whether a new KlipKit version is available.",
           "title": "Automatically Check for Updates"
         },
         "beta": {
@@ -690,7 +693,7 @@
           "title": "Receive Beta Updates"
         },
         "frequency": {
-          "description": "Set how often EcoPaste checks for updates.",
+          "description": "Set how often KlipKit checks for updates.",
           "options": {
             "daily": "Daily",
             "monthly": "Monthly",
@@ -805,7 +808,7 @@
     "open": "Open data directory",
     "pickTitle": "Choose New Data Directory Location",
     "reset": "Reset to default directory",
-    "resetConfirmContent": "EcoPaste will move the current history database, settings, and resource cache back to the default data directory, then delete the current custom data directory after migration succeeds.",
+    "resetConfirmContent": "KlipKit will move the current history database, settings, and resource cache back to the default data directory, then delete the current custom data directory after migration succeeds.",
     "resetConfirmTitle": "Reset Data Directory"
   },
   "storageMaintenance": {

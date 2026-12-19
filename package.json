@@ -1,17 +1,17 @@
 {
-  "name": "eco-paste",
+  "name": "klipkit",
   "private": true,
-  "version": "1.2.0",
+  "version": "1.0.0",
   "description": "A local-first clipboard manager for macOS and Windows.",
-  "author": "ayangweb",
+  "author": "cspyz",
   "license": "Apache-2.0",
-  "homepage": "https://github.com/EcoPasteHub/EcoPaste#readme",
+  "homepage": "https://github.com/cspyz/KlipKit#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/EcoPasteHub/EcoPaste.git"
+    "url": "git+https://github.com/cspyz/KlipKit.git"
   },
   "bugs": {
-    "url": "https://github.com/EcoPasteHub/EcoPaste/issues"
+    "url": "https://github.com/cspyz/KlipKit/issues"
   },
   "type": "module",
   "packageManager": "pnpm@10.33.1",

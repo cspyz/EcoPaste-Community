@@ -36,7 +36,7 @@ pub fn detect_frontmost() -> Option<FrontmostApp> {
     }
 }
 
-/// 判断本次剪贴板变更是否源于 EcoPaste 自身进程（用于屏蔽窗口内原生 Ctrl+C 复制重复入库）。
+/// 判断本次剪贴板变更是否源于 KlipKit 自身进程（用于屏蔽窗口内原生 Ctrl+C 复制重复入库）。
 pub fn is_clipboard_origin_self() -> bool {
     #[cfg(target_os = "windows")]
     {
@@ -148,7 +148,7 @@ mod windows {
     pub(super) fn detect() -> Option<FrontmostApp> {
         let exe_path = unsafe { foreground_exe_path() }?;
         // 自身写回事件依赖 WritebackGuard 的 content_hash 判定，这里不过滤自身——
-        // 与 macOS 行为一致：哪怕拿到的是 EcoPaste 自己，guard 也会在下游 short-circuit。
+        // 与 macOS 行为一致：哪怕拿到的是 KlipKit 自己，guard 也会在下游 short-circuit。
         let name = Path::new(&exe_path)
             .file_stem()
             .and_then(|s| s.to_str())

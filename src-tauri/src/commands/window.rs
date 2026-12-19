@@ -161,7 +161,7 @@ pub async fn set_image_viewer_pin_mode(app: AppHandle, pin_mode: bool) -> Result
     window::set_image_viewer_pin_mode(&app, pin_mode)
 }
 
-/// 将剪贴板主窗口重置回默认 360×600 尺寸并取消贴边隐藏。
+/// 将剪贴板主窗口重置回默认 410×600 尺寸并取消贴边隐藏。
 #[tauri::command]
 pub async fn reset_clipboard_window_size(app: AppHandle) -> Result<()> {
     window::reset_clipboard_window_size(&app)

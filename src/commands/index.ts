@@ -661,7 +661,7 @@ export const openPreferenceDirectory = (target: PreferenceDirectoryTarget) => {
 };
 
 /**
- * 导出历史数据库、资源和设置为 `.ecopastebak` 备份包。
+ * 导出历史数据库、资源和设置为 `.klipkitbak` 备份包。
  */
 export const exportHistoryBackup = async (
   targetPath: string,
@@ -687,7 +687,7 @@ export const exportHistoryBackup = async (
 };
 
 /**
- * 识别 `.ecopastebak` 文件并广播给偏好页导入接收壳。
+ * 识别 `.klipkitbak`（或历史 `.ecopastebak`）文件并广播给偏好页导入接收壳。
  */
 export const inspectHistoryBackup = (input: InspectHistoryBackupInput) => {
   return call<BackupContainerMode>(
@@ -743,7 +743,7 @@ export const takePendingPreferenceHighlight = async () => {
 };
 
 /**
- * 从 `.ecopastebak` 备份包导入历史和/或设置。
+ * 从 `.klipkitbak`（或历史 `.ecopastebak`）备份包导入历史和/或设置。
  */
 export const importHistoryBackup = async (
   input: ImportHistoryBackupInput,
@@ -1945,6 +1945,14 @@ export const flipClipboardImageItem = (id: string, horizontal: boolean) => {
     TAURI_COMMAND.FLIP_CLIPBOARD_IMAGE_ITEM,
     "commands:labels.flipImage",
     { horizontal, id },
+  );
+};
+
+export const readClipboardImageDataUrl = (id: string) => {
+  return call<string>(
+    TAURI_COMMAND.READ_CLIPBOARD_IMAGE_DATA_URL,
+    "commands:labels.loadImageViewer",
+    { id },
   );
 };
 

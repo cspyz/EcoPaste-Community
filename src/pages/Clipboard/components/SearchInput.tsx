@@ -35,6 +35,7 @@ interface SearchInputProps extends Omit<InputProps, "prefix"> {
 const SearchInput: FC<SearchInputProps> = (props) => {
   const {
     blurToken = 0,
+    className,
     clearToken = 0,
     focusToken = 0,
     onBlur,
@@ -180,6 +181,7 @@ const SearchInput: FC<SearchInputProps> = (props) => {
       <Input
         autoCapitalize="off"
         autoCorrect="off"
+        className={cn("rounded-2.5!", className)}
         data-allow-global-keyboard="true"
         defaultValue={historySeed.value}
         key={`${clearToken}:${historySeed.token}`}
@@ -226,6 +228,7 @@ const SearchInput: FC<SearchInputProps> = (props) => {
             </button>
           </Tooltip>
         }
+        variant="filled"
         {...rest}
       />
 

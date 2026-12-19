@@ -166,7 +166,7 @@ const ClipboardCard: FC<ClipboardCardProps> = (props) => {
     />
   ) : (
     <img
-      alt="EcoPaste"
+      alt="KlipKit"
       className="pointer-events-none size-4"
       draggable={false}
       src={isMac ? "/logo-mac.png" : "/logo.png"}
@@ -268,12 +268,11 @@ const ClipboardCard: FC<ClipboardCardProps> = (props) => {
     <div
       aria-selected={cardHighlighted}
       className={cn(
-        "relative flex flex-col overflow-hidden rounded-2 border border-ant-border-secondary transition-colors duration-100 ease-out motion-reduce:transition-none",
-        compact ? "gap-0.5 p-1.5" : "gap-1 p-2",
+        "relative flex flex-col overflow-hidden rounded-2.5 border border-ant-border-secondary bg-ant-container shadow-xs transition-colors duration-100 ease-out hover:border-ant-primary/40 motion-reduce:transition-none",
+        compact ? "gap-0.5 py-1.5 pr-2 pl-2.5" : "gap-1 py-2 pr-2.5 pl-3",
         {
-          "border-ant-primary bg-ant-blue-1": cardHighlighted,
-          "border-ant-primary bg-ant-container":
-            item.isPinned && !cardHighlighted,
+          "border-ant-primary/35": item.isPinned && !cardHighlighted,
+          "border-ant-primary/70": cardHighlighted,
           "h-full": gridMode,
         },
       )}
@@ -290,6 +289,12 @@ const ClipboardCard: FC<ClipboardCardProps> = (props) => {
       role="option"
       tabIndex={-1}
     >
+      {cardHighlighted ? (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute top-1.5 bottom-1.5 left-0 w-0.75 rounded-r bg-ant-primary"
+        />
+      ) : null}
       <div className="flex items-center justify-between text-ant-secondary text-xs">
         <div className="flex min-w-0 items-center gap-1 overflow-hidden">
           {renderLeadingIcon()}

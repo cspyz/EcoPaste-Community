@@ -68,17 +68,59 @@ pub fn show_window(app_handle: &AppHandle, label: &str) -> Result<()> {
         clear_pre_edit_foreground();
     }
 
+    if let Err(err) = window.unminimize() {
+        log::warn!("unminimize window failed for {label}: {err}");
+    }
     window.show().map_err(|e| anyhow::anyhow!(e))?;
-    window.unminimize().map_err(|e| anyhow::anyhow!(e))?;
 
     if label == CLIPBOARD_WINDOW_LABEL {
         mouse::enable_outside_click_hide(app_handle);
     } else {
-        window.set_focus().map_err(|e| anyhow::anyhow!(e))?;
+        if let Err(err) = window.set_focus() {
+            log::warn!("focus window failed for {label}: {err}");
+        }
+        bring_window_to_front(&window);
     }
 
     sync_clipboard_navigation_keys(app_handle);
     Ok(())
+}
+
+/// 将次级窗口提到 Z 序最前；当窗口本身未开启置顶且剪贴板主窗口处于置顶/无焦点状态时，
+/// 仅靠 `set_focus` 可能被前台锁忽略，短切 TOPMOST/NOTOPMOST 可稳定拉到前排。
+fn bring_window_to_front(window: &tauri::WebviewWindow) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    };
+
+    if window.is_always_on_top().unwrap_or(false) {
+        return;
+    }
+
+    let Ok(raw_hwnd) = window.hwnd() else {
+        return;
+    };
+    let hwnd = HWND(raw_hwnd.0 as isize);
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_NOTOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+    }
 }
 
 pub fn set_clipboard_window_editing(app_handle: &AppHandle, editing: bool) -> Result<()> {

@@ -1,9 +1,9 @@
 import { useMount } from "ahooks";
-import { Badge, Checkbox, type MenuProps } from "antd";
+import { Checkbox, type MenuProps } from "antd";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSnapshot } from "valtio";
-import { countTrashedClipboardItems, listClipboardGroups } from "@/commands";
+import { listClipboardGroups } from "@/commands";
 import ClipboardGroupIcon from "@/components/ClipboardGroupIcon";
 import CustomIconButton from "@/components/CustomIconButton";
 import Dropdown, {
@@ -31,10 +31,7 @@ import {
   triggerClipboardToggleSelectAll,
 } from "@/stores/clipboardSelection";
 import { clipboardStatsState } from "@/stores/clipboardStats";
-import {
-  clipboardViewState,
-  UNGROUPED_FILTER_ID,
-} from "@/stores/clipboardView";
+import { UNGROUPED_FILTER_ID } from "@/stores/clipboardView";
 import { settingsState, updateSettings } from "@/stores/settings";
 import type {
   ClipboardGroupRecord,
@@ -60,7 +57,6 @@ const Footer = () => {
   // Popover 打开时强制收起 Tooltip，避免两层浮层叠加遮挡。
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [customGroups, setCustomGroups] = useState<ClipboardGroupRecord[]>([]);
-  const [trashCount, setTrashCount] = useState(0);
 
   const loadGroups = async () => {
     try {
@@ -71,27 +67,12 @@ const Footer = () => {
     }
   };
 
-  const loadTrashCount = async () => {
-    try {
-      const next = await countTrashedClipboardItems();
-      setTrashCount(next);
-    } catch {
-      // 错误提示与日志已由 commands 层统一收口。
-    }
-  };
-
   useMount(() => {
     void loadGroups();
-    void loadTrashCount();
   });
 
   useTauriListen(TAURI_EVENT.CLIPBOARD_GROUPS_UPDATED, () => {
     void loadGroups();
-    void loadTrashCount();
-  });
-
-  useTauriListen(TAURI_EVENT.CLIPBOARD_UPDATED, () => {
-    void loadTrashCount();
   });
 
   const visibleCustomGroups = customGroups.filter((record) => {
@@ -206,11 +187,6 @@ const Footer = () => {
     });
   };
 
-  const handleOpenTrash = () => {
-    setPopoverOpen(false);
-    clipboardViewState.trashModalOpen = true;
-  };
-
   if (selection.active) {
     const moveGroupMenuItems: DropdownMenuItems = visibleCustomGroups.map(
       (record) => {
@@ -243,7 +219,7 @@ const Footer = () => {
     );
 
     return (
-      <div className="flex items-center justify-between gap-2 border-ant-border-secondary border-t px-3 py-1">
+      <div className="mx-2 mb-2 flex items-center justify-between gap-2 rounded-2.5 border border-ant-primary/40 bg-ant-elevated px-2.5 py-1.5 shadow-sm">
         <div className="flex min-w-0 items-center gap-1.5">
           <Checkbox
             checked={allSelected}
@@ -513,51 +489,35 @@ const Footer = () => {
   }
 
   return (
-    <div className="flex items-center justify-between px-3 py-1">
+    <div className="flex items-center justify-between border-ant-border-secondary border-t bg-ant-container px-2.5 py-1.5">
       <span className="text-ant-tertiary text-xs">
         {t("footer.total", { count: totalCount })}
       </span>
 
-      <div className="flex items-center gap-1">
+      <div className="flex items-center gap-1.5">
         <Tooltip
           title={t(pastePlain ? "footer.pastePlainOn" : "footer.pastePlainOff")}
         >
-          <CustomIconButton
+          <button
             aria-label={t(
               pastePlain ? "footer.pastePlainOn" : "footer.pastePlainOff",
             )}
-            icon={
-              <i
-                aria-hidden="true"
-                className={cn(
-                  "i-lucide:clipboard-type text-sm!",
-                  pastePlain && "text-ant-primary!",
-                )}
-              />
-            }
+            aria-pressed={pastePlain}
+            className={cn(
+              "inline-flex h-6 cursor-pointer items-center gap-1 rounded-1.5 border-0 px-2 text-xs transition-colors",
+              pastePlain
+                ? "bg-ant-primary text-ant-light-solid"
+                : "bg-ant-fill-tertiary text-ant-secondary hover:text-ant-text",
+            )}
             onClick={handleTogglePastePlain}
-            size="small"
-            type={pastePlain ? "primary" : "text"}
-          />
-        </Tooltip>
-
-        <Tooltip title={t("footer.trash")}>
-          <Badge
-            count={trashCount}
-            offset={[-2, 2]}
-            overflowCount={99}
-            size="small"
+            type="button"
           >
-            <CustomIconButton
-              aria-label={t("footer.trash")}
-              icon={
-                <i aria-hidden="true" className="i-lucide:archive text-sm!" />
-              }
-              onClick={handleOpenTrash}
-              size="small"
-              type="text"
+            <i
+              aria-hidden="true"
+              className="i-lucide:clipboard-type text-xs!"
             />
-          </Badge>
+            <span>{t("footer.pastePlain")}</span>
+          </button>
         </Tooltip>
 
         {totalCount > 0 ? (

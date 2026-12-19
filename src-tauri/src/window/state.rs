@@ -142,9 +142,9 @@ struct WindowBoundsSpec {
 fn window_bounds_spec(label: &str) -> Option<WindowBoundsSpec> {
     match label {
         super::CLIPBOARD_WINDOW_LABEL => Some(WindowBoundsSpec {
-            min_width: 360,
-            min_height: 400,
-            default_width: 360,
+            min_width: 410,
+            min_height: 440,
+            default_width: 410,
             default_height: 600,
         }),
         super::PREFERENCE_WINDOW_LABEL => Some(WindowBoundsSpec {

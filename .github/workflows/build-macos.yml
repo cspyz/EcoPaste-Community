@@ -70,7 +70,7 @@ jobs:
       - name: Upload dmg
         uses: actions/upload-artifact@v4
         with:
-          name: ecopaste-macos-${{ inputs.arch || 'universal' }}
+          name: klipkit-macos-${{ inputs.arch || 'universal' }}
           path: src-tauri/target/${{ steps.args.outputs.dir }}/release/bundle/dmg/*.dmg
           if-no-files-found: error
           retention-days: 7

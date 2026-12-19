@@ -1,7 +1,7 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { emitTo } from "@tauri-apps/api/event";
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useEventListener, useMount } from "ahooks";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { useEventListener, useMount, useUnmount } from "ahooks";
 import { Button, Empty, Input, Modal, Slider, Spin } from "antd";
 import type {
   FC,
@@ -23,6 +23,7 @@ import {
   listImageViewerIds,
   openExternalUrl,
   openImageInDefaultApp,
+  readClipboardImageDataUrl,
   recognizeClipboardImageText,
   revealClipboardItem,
   saveClipboardImageToFile,
@@ -56,6 +57,7 @@ import { cn } from "@/utils/cn";
 import { getMessageApi } from "@/utils/feedback";
 import { formatBytes } from "@/utils/format";
 import { isMac } from "@/utils/is";
+import { log } from "@/utils/log";
 import {
   ImageAnnotatorCanvas,
   ImageAnnotatorToolbar,
@@ -99,6 +101,11 @@ interface CropViewportBox {
 
 interface BeforeDestroyPayload {
   label: string;
+}
+
+interface WindowVisibilityPayload {
+  label: string;
+  visible: boolean;
 }
 
 interface ImageViewerShowPayload {
@@ -163,6 +170,8 @@ const ImageViewer: FC = () => {
   const { t } = useTranslation(["clipboard", "commands", "common"]);
 
   const [item, setItem] = useState<ImageViewerPayload | null>(null);
+  const [fallbackDataUrl, setFallbackDataUrl] = useState<string | null>(null);
+  const [imageLoadError, setImageLoadError] = useState(false);
   const [itemIds, setItemIds] = useState<string[]>([]);
   const [imageRevision, setImageRevision] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -208,6 +217,11 @@ const ImageViewer: FC = () => {
   const imgRef = useRef<HTMLImageElement>(null);
   const panSessionRef = useRef<PanSession | null>(null);
   const cropDragRef = useRef<CropDragSession | null>(null);
+  const itemRef = useRef<ImageViewerPayload | null>(null);
+  const loadRequestSeqRef = useRef(0);
+  const loadingInFlightRef = useRef(false);
+  const fallbackRequestedIdRef = useRef<string | null>(null);
+  const visibilitySyncTimerRef = useRef<number | null>(null);
   const transformStateRef = useRef({
     naturalSize: null as Size2D | null,
     offset: { x: 0, y: 0 },
@@ -216,6 +230,7 @@ const ImageViewer: FC = () => {
     viewportSize: { height: 0, width: 0 },
   });
 
+  itemRef.current = item;
   transformStateRef.current = {
     naturalSize,
     offset,
@@ -225,6 +240,9 @@ const ImageViewer: FC = () => {
   };
 
   const resetViewerTransform = useCallback(() => {
+    setFallbackDataUrl(null);
+    setImageLoadError(false);
+    fallbackRequestedIdRef.current = null;
     setRotation(0);
     setZoomMode("fit");
     setOffset({ x: 0, y: 0 });
@@ -237,6 +255,27 @@ const ImageViewer: FC = () => {
     setQrResults(null);
     setQrOpen(false);
     cropDragRef.current = null;
+  }, []);
+
+  const clearVisibilitySyncTimer = useCallback(() => {
+    if (visibilitySyncTimerRef.current === null) return;
+
+    window.clearTimeout(visibilitySyncTimerRef.current);
+    visibilitySyncTimerRef.current = null;
+  }, []);
+
+  const syncViewportSize = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const rect = canvas.getBoundingClientRect();
+    setViewportSize((current) => {
+      if (current.width === rect.width && current.height === rect.height) {
+        return current;
+      }
+
+      return { height: rect.height, width: rect.width };
+    });
   }, []);
 
   const refreshItemIds = useCallback(async (query?: ClipboardItemQuery) => {
@@ -260,20 +299,34 @@ const ImageViewer: FC = () => {
 
   const loadItem = useCallback(
     async (targetId?: string) => {
+      clearVisibilitySyncTimer();
+      const requestSeq = ++loadRequestSeqRef.current;
+      loadingInFlightRef.current = true;
       setLoading(true);
       resetViewerTransform();
 
       try {
         const next = await getImageViewerItem(targetId);
+        if (requestSeq !== loadRequestSeqRef.current) return;
+
         setItem(next);
         if (next?.width && next?.height) {
           setNaturalSize({ height: next.height, width: next.width });
         }
+      } catch (error) {
+        if (requestSeq !== loadRequestSeqRef.current) return;
+
+        log.error("load image viewer item failed", error);
+        setItem(null);
+        setImageLoadError(true);
       } finally {
-        setLoading(false);
+        if (requestSeq === loadRequestSeqRef.current) {
+          loadingInFlightRef.current = false;
+          setLoading(false);
+        }
       }
     },
-    [resetViewerTransform],
+    [clearVisibilitySyncTimer, resetViewerTransform],
   );
 
   useMount(() => {
@@ -282,11 +335,58 @@ const ImageViewer: FC = () => {
     void loadGroups();
   });
 
+  useUnmount(() => {
+    clearVisibilitySyncTimer();
+  });
+
   useTauriListen<ImageViewerShowPayload>(
     TAURI_EVENT.IMAGE_VIEWER_SHOW,
     (event) => {
       void loadItem(event.payload.itemId);
       void refreshItemIds(event.payload.query);
+      void loadGroups();
+    },
+  );
+
+  useTauriListen<WindowVisibilityPayload>(
+    TAURI_EVENT.WINDOW_VISIBILITY,
+    (event) => {
+      if (event.payload.label !== WINDOW_LABEL.IMAGE_VIEWER) return;
+
+      clearVisibilitySyncTimer();
+
+      if (!event.payload.visible) {
+        loadRequestSeqRef.current += 1;
+        loadingInFlightRef.current = false;
+        panSessionRef.current = null;
+        cropDragRef.current = null;
+        setPinMode(false);
+        setIsCropping(false);
+        setIsAnnotating(false);
+        setCropBox(null);
+        setOcrOpen(false);
+        setQrOpen(false);
+        setFallbackDataUrl(null);
+        setImageLoadError(false);
+        fallbackRequestedIdRef.current = null;
+        setItem(null);
+        setLoading(true);
+        return;
+      }
+
+      setPinMode(false);
+      window.requestAnimationFrame(() => {
+        syncViewportSize();
+      });
+
+      visibilitySyncTimerRef.current = window.setTimeout(() => {
+        visibilitySyncTimerRef.current = null;
+        if (!itemRef.current && !loadingInFlightRef.current) {
+          void loadItem();
+          void refreshItemIds();
+          void loadGroups();
+        }
+      }, 40);
     },
   );
 
@@ -295,10 +395,16 @@ const ImageViewer: FC = () => {
     (event) => {
       if (event.payload.label !== WINDOW_LABEL.IMAGE_VIEWER) return;
 
+      clearVisibilitySyncTimer();
+      loadRequestSeqRef.current += 1;
+      loadingInFlightRef.current = false;
       panSessionRef.current = null;
       cropDragRef.current = null;
       setPinMode(false);
       setIsAnnotating(false);
+      setFallbackDataUrl(null);
+      setImageLoadError(false);
+      fallbackRequestedIdRef.current = null;
       setItem(null);
     },
   );
@@ -307,19 +413,14 @@ const ImageViewer: FC = () => {
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    const updateViewport = () => {
-      const rect = canvas.getBoundingClientRect();
-      setViewportSize({ height: rect.height, width: rect.width });
-    };
-
-    updateViewport();
-    const observer = new ResizeObserver(updateViewport);
+    syncViewportSize();
+    const observer = new ResizeObserver(syncViewportSize);
     observer.observe(canvas);
 
     return () => {
       observer.disconnect();
     };
-  }, []);
+  }, [syncViewportSize]);
 
   const fitScale = useMemo(() => {
     return computeFitScale(viewportSize, naturalSize, rotation);
@@ -382,10 +483,49 @@ const ImageViewer: FC = () => {
     const target = event.currentTarget;
     if (target.naturalWidth <= 0 || target.naturalHeight <= 0) return;
 
+    setImageLoadError(false);
     setNaturalSize({
       height: target.naturalHeight,
       width: target.naturalWidth,
     });
+  };
+
+  const handleImageError = async () => {
+    const currentItem = itemRef.current;
+    if (!currentItem) {
+      setImageLoadError(true);
+      return;
+    }
+
+    if (fallbackRequestedIdRef.current === currentItem.id) {
+      setImageLoadError(true);
+      return;
+    }
+
+    fallbackRequestedIdRef.current = currentItem.id;
+    try {
+      const dataUrl = await readClipboardImageDataUrl(currentItem.id);
+      if (itemRef.current?.id !== currentItem.id) return;
+
+      setFallbackDataUrl(dataUrl);
+      setImageLoadError(false);
+    } catch (error) {
+      if (itemRef.current?.id !== currentItem.id) return;
+
+      log.error("read fallback image data url failed", error);
+      setImageLoadError(true);
+    }
+  };
+
+  const handleRetryLoad = () => {
+    const targetId = item?.id;
+    setFallbackDataUrl(null);
+    setImageLoadError(false);
+    fallbackRequestedIdRef.current = null;
+    setImageRevision((rev) => {
+      return rev + 1;
+    });
+    void loadItem(targetId);
   };
 
   const applyZoomFactorCentered = useCallback((factor: number) => {
@@ -546,7 +686,7 @@ const ImageViewer: FC = () => {
     event.preventDefault();
 
     if (pinMode) {
-      void getCurrentWindow().startDragging();
+      void getCurrentWebviewWindow().startDragging();
       return;
     }
 
@@ -661,7 +801,9 @@ const ImageViewer: FC = () => {
       return;
     }
 
-    const src = item.imageExists ? convertFileSrc(item.imagePath) : null;
+    const src =
+      fallbackDataUrl ??
+      (item.imageExists ? convertFileSrc(item.imagePath) : null);
     if (!src) return;
 
     setExportBusy(true);
@@ -940,7 +1082,8 @@ const ImageViewer: FC = () => {
     await hideWindow(WINDOW_LABEL.IMAGE_VIEWER);
   }, [item, itemIds, loadItem]);
 
-  const imageSrc = item?.imageExists ? convertFileSrc(item.imagePath) : null;
+  const assetSrc = item?.imageExists ? convertFileSrc(item.imagePath) : null;
+  const imageSrc = fallbackDataUrl ?? assetSrc;
   const annotator = useImageAnnotator({
     active: isAnnotating,
     imageSrc,
@@ -1361,7 +1504,7 @@ const ImageViewer: FC = () => {
       >
         {loading ? (
           <Spin />
-        ) : imageSrc ? (
+        ) : imageSrc && !imageLoadError ? (
           <>
             {naturalSize && naturalSize.width > 0 && naturalSize.height > 0 ? (
               <div
@@ -1379,6 +1522,9 @@ const ImageViewer: FC = () => {
                   className="block size-full select-none object-contain"
                   draggable={false}
                   key={`${item?.id ?? "none"}:${imageRevision}`}
+                  onError={() => {
+                    void handleImageError();
+                  }}
                   onLoad={handleImageLoad}
                   ref={imgRef}
                   src={imageSrc}
@@ -1399,6 +1545,9 @@ const ImageViewer: FC = () => {
                 className="max-h-none max-w-none select-none object-contain will-change-transform"
                 draggable={false}
                 key={`${item?.id ?? "none"}:${imageRevision}`}
+                onError={() => {
+                  void handleImageError();
+                }}
                 onLoad={handleImageLoad}
                 ref={imgRef}
                 src={imageSrc}
@@ -1424,6 +1573,15 @@ const ImageViewer: FC = () => {
               </div>
             ) : null}
           </>
+        ) : imageLoadError ? (
+          <Empty
+            description={t("clipboard:imageViewer.imageLoadFailed")}
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+          >
+            <Button onClick={handleRetryLoad} size="small" type="primary">
+              {t("clipboard:imageViewer.retry")}
+            </Button>
+          </Empty>
         ) : (
           <Empty
             description={t("clipboard:imageViewer.imageMissing")}

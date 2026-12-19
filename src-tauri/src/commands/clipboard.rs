@@ -98,9 +98,9 @@ pub async fn read_clipboard(
     registry: State<'_, AppsRegistry>,
 ) -> Result<Option<ReadClipboardResult>> {
     // 先在同步段抓前台应用 + 读取剪贴板。
-    // 注意：手动「重新读取」时前台应用就是 EcoPaste 自己，不像 OS 监听场景能拿到原应用——
+    // 注意：手动「重新读取」时前台应用就是 KlipKit 自己，不像 OS 监听场景能拿到原应用——
     // 这里仍保留探测：若用户在外部应用复制后立刻命令式触发，多少能捕获到正确来源；
-    // 命中我们自己也无害（apps 表只是多记一条「EcoPaste」）。
+    // 命中我们自己也无害（apps 表只是多记一条「KlipKit」）。
     let (item_opt, source) = {
         let source = detect_frontmost();
         let reader = ClipboardReader::new()?;
@@ -818,7 +818,7 @@ fn compute_available_actions(item: &ClipboardItem) -> Vec<ClipboardAction> {
 fn default_saved_image_file_name(item: &ClipboardItem) -> String {
     let local = item.created_at.with_timezone(&Local);
 
-    format!("EcoPaste-image-{}.png", local.format("%Y%m%d-%H%M%S"))
+    format!("KlipKit-image-{}.png", local.format("%Y%m%d-%H%M%S"))
 }
 
 /// 保存文件对话框会短暂转移焦点；期间暂停剪贴板窗口失焦/外部点击自动隐藏。
@@ -1495,7 +1495,7 @@ pub async fn save_clipboard_items_to_local(
         .map_err(|err| AppError::Clipboard(format!("save path is invalid: {err}")))?;
     remember_export_parent_dir(&app, &target_parent);
 
-    let folder_name = format!("EcoPaste-{}", Local::now().format("%Y%m%d-%H%M%S"));
+    let folder_name = format!("KlipKit-{}", Local::now().format("%Y%m%d-%H%M%S"));
     let store_for_export = store.inner().clone();
     let use_note_as_filename = app
         .state::<SettingsStore>()
@@ -2835,7 +2835,7 @@ async fn save_and_export_text_items(
         .collect();
     let trimmed_stem = safe_stem.trim();
     let final_stem = if trimmed_stem.is_empty() {
-        "EcoPaste"
+        "KlipKit"
     } else {
         trimmed_stem
     };
@@ -2896,8 +2896,8 @@ pub async fn export_clipboard_group_texts_to_file(
         (_, Some(gid)) => crate::db::groups::find_group_by_id(&pool, gid)
             .await?
             .map(|g| g.name)
-            .unwrap_or_else(|| "EcoPaste".to_owned()),
-        _ => "EcoPaste".to_owned(),
+            .unwrap_or_else(|| "KlipKit".to_owned()),
+        _ => "KlipKit".to_owned(),
     };
 
     save_and_export_text_items(&app, &resolved_name, items, format).await
@@ -2916,7 +2916,7 @@ pub async fn export_clipboard_items_texts_to_file(
     if items.is_empty() {
         return Ok(None);
     }
-    save_and_export_text_items(&app, "EcoPaste-selection", items, format).await
+    save_and_export_text_items(&app, "KlipKit-selection", items, format).await
 }
 
 /// 将当前配置中的自动归类规则批量回溯应用到现有活动历史条目，返回实际调整分组的条目数。
@@ -3128,21 +3128,17 @@ pub async fn flip_clipboard_image_item(
     assemble_image_viewer_payload(&pool, store.inner(), updated_item).await
 }
 
-/// 将图片编码为 `data:image/<mime>;base64,...` 写入剪贴板，返回字符长度。
-#[tauri::command]
-pub async fn copy_clipboard_image_base64(
-    db: State<'_, DatabaseState>,
-    store: State<'_, ImageStore>,
-    guard: State<'_, Arc<WritebackGuard>>,
-    id: String,
-) -> Result<usize> {
+async fn read_image_item_data_url(
+    pool: &SqlitePool,
+    store: &ImageStore,
+    id: &str,
+) -> Result<String> {
     use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 
-    let pool = db.pool().await;
-    let item = find_item_by_id(&pool, &id)
+    let item = find_item_by_id(pool, id)
         .await?
         .ok_or_else(|| AppError::Clipboard(format!("clipboard item not found: {id}")))?;
-    let (path, _) = resolve_viewable_image_path(&item, &store)?;
+    let (path, _) = resolve_viewable_image_path(&item, store)?;
     if !path.is_file() {
         return Err(AppError::Clipboard(format!(
             "image file does not exist: {}",
@@ -3163,15 +3159,37 @@ pub async fn copy_clipboard_image_base64(
         _ => "png",
     };
 
-    let data_url = tauri::async_runtime::spawn_blocking(move || -> Result<String> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<String> {
         let bytes = std::fs::read(&path)
             .map_err(|err| AppError::Clipboard(format!("read image failed: {err}")))?;
         let encoded = BASE64_STANDARD.encode(&bytes);
         Ok(format!("data:image/{mime};base64,{encoded}"))
     })
     .await
-    .map_err(|err| AppError::Clipboard(format!("encode base64 join failed: {err}")))??;
+    .map_err(|err| AppError::Clipboard(format!("encode base64 join failed: {err}")))?
+}
 
+/// 读取图片条目并编码为 `data:image/<mime>;base64,...`，供图片查看器在 asset 协议加载失败时兜底渲染。
+#[tauri::command]
+pub async fn read_clipboard_image_data_url(
+    db: State<'_, DatabaseState>,
+    store: State<'_, ImageStore>,
+    id: String,
+) -> Result<String> {
+    let pool = db.pool().await;
+    read_image_item_data_url(&pool, store.inner(), &id).await
+}
+
+/// 将图片编码为 `data:image/<mime>;base64,...` 写入剪贴板，返回字符长度。
+#[tauri::command]
+pub async fn copy_clipboard_image_base64(
+    db: State<'_, DatabaseState>,
+    store: State<'_, ImageStore>,
+    guard: State<'_, Arc<WritebackGuard>>,
+    id: String,
+) -> Result<usize> {
+    let pool = db.pool().await;
+    let data_url = read_image_item_data_url(&pool, store.inner(), &id).await?;
     let len = data_url.len();
     write_plain_text_to_clipboard(guard.inner().as_ref(), &data_url)?;
     Ok(len)
@@ -3346,7 +3364,7 @@ async fn handle_generated_image_output(
         }
         ImageCropMode::ExportFile => {
             let default_name = format!(
-                "EcoPaste-{}-{}.png",
+                "KlipKit-{}-{}.png",
                 export_prefix,
                 Local::now().format("%Y%m%d-%H%M%S")
             );
@@ -3607,7 +3625,7 @@ pub async fn save_encoded_image_to_file(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("EcoPaste-image");
+        .unwrap_or("KlipKit-image");
     let safe_stem: String = raw_stem
         .chars()
         .map(|c| {
@@ -4142,11 +4160,11 @@ mod tests {
             apply_text_transform(&encoded_url, TextTransformKind::UrlDecode).unwrap(),
             "hello 世界!"
         );
-        let b64 = apply_text_transform("EcoPaste", TextTransformKind::Base64Encode).unwrap();
-        assert_eq!(b64, "RWNvUGFzdGU=");
+        let b64 = apply_text_transform("KlipKit", TextTransformKind::Base64Encode).unwrap();
+        assert_eq!(b64, "S2xpcEtpdA==");
         assert_eq!(
             apply_text_transform(&b64, TextTransformKind::Base64Decode).unwrap(),
-            "EcoPaste"
+            "KlipKit"
         );
     }
 

@@ -58,7 +58,7 @@ const ClipboardQuickActions: FC<ClipboardQuickActionsProps> = (props) => {
         <div
           aria-hidden={!actionsVisible}
           className={cn(
-            "pointer-events-none col-start-1 row-start-1 flex items-center gap-0.5 opacity-0 transition-opacity duration-100 ease-out motion-reduce:transition-none",
+            "pointer-events-none col-start-1 row-start-1 flex items-center gap-0.5 rounded-2 border border-ant-border-secondary bg-ant-elevated/95 px-1 py-0.5 opacity-0 shadow-sm backdrop-blur transition-opacity duration-100 ease-out motion-reduce:transition-none",
             {
               "pointer-events-auto opacity-100": actionsVisible,
             },

@@ -224,7 +224,7 @@ mod tests {
 
     #[tokio::test]
     async fn recognize_image_text_errors_when_file_missing() {
-        let missing = std::env::temp_dir().join("ecopaste-missing-ocr-image.png");
+        let missing = std::env::temp_dir().join("klipkit-missing-ocr-image.png");
         assert!(recognize_image_text(&missing).await.is_err());
     }
 

@@ -641,6 +641,23 @@ export const preferenceTabs: PreferenceTab[] = [
           },
           {
             control: {
+              options: [
+                { value: "indigo" },
+                { value: "teal" },
+                { value: "vermilion" },
+                { value: "graphite" },
+              ],
+              type: "segmented",
+            },
+            id: "appearance.accentColor",
+            keywords: ["accent", "color", "primary", "theme"],
+            path: ["appearance", "accentColor"],
+            value: (settings) => {
+              return settings.appearance.accentColor ?? "indigo";
+            },
+          },
+          {
+            control: {
               options: LANGUAGE_OPTIONS,
               type: "segmented",
             },
@@ -1094,11 +1111,6 @@ export const preferenceTabs: PreferenceTab[] = [
             control: { type: "action" },
             id: "about.github",
             keywords: ["github", "source", "repository"],
-          },
-          {
-            control: { type: "sponsorQr" },
-            id: "about.sponsor",
-            keywords: ["sponsor", "donate", "support"],
           },
         ],
       },

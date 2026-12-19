@@ -16,8 +16,8 @@ use super::{export_history_backup, BackupExportMode, ExportHistoryBackupOptions}
 
 const SCHEDULER_TICK_SECONDS: u64 = 60;
 const INITIAL_DELAY_SECONDS: u64 = 15;
-const AUTO_BACKUP_PREFIX: &str = "EcoPaste-auto-";
-const AUTO_BACKUP_EXT: &str = "ecopastebak";
+const AUTO_BACKUP_PREFIX: &str = "KlipKit-auto-";
+const AUTO_BACKUP_EXT: &str = "klipkitbak";
 
 /// 解析自动备份目录：优先使用用户设置目录，未设置时落在 app_data/auto-backups。
 pub fn resolve_auto_backup_dir(app: &AppHandle, configured: Option<&str>) -> Result<PathBuf> {
@@ -127,7 +127,7 @@ fn newest_auto_backup_mtime(dir: &Path) -> Option<SystemTime> {
         .max()
 }
 
-/// 仅保留最新的 `max_keep` 个 `EcoPaste-auto-*.ecopastebak`，删除多余旧文件，返回删除数。
+/// 仅保留最新的 `max_keep` 个 `KlipKit-auto-*.klipkitbak`，删除多余旧文件，返回删除数。
 pub fn prune_old_auto_backups(dir: &Path, max_keep: usize) -> usize {
     let keep = max_keep.max(1);
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -173,13 +173,13 @@ mod tests {
     #[test]
     fn prune_old_auto_backups_keeps_newest_and_ignores_unrelated() {
         let dir =
-            std::env::temp_dir().join(format!("ecopaste-autobak-test-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("klipkit-autobak-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
 
-        let f1 = dir.join("EcoPaste-auto-20260101-010000.ecopastebak");
-        let f2 = dir.join("EcoPaste-auto-20260102-010000.ecopastebak");
-        let f3 = dir.join("EcoPaste-auto-20260103-010000.ecopastebak");
-        let manual = dir.join("manual-backup.ecopastebak");
+        let f1 = dir.join("KlipKit-auto-20260101-010000.klipkitbak");
+        let f2 = dir.join("KlipKit-auto-20260102-010000.klipkitbak");
+        let f3 = dir.join("KlipKit-auto-20260103-010000.klipkitbak");
+        let manual = dir.join("manual-backup.klipkitbak");
 
         std::fs::write(&f1, b"1").unwrap();
         std::thread::sleep(std::time::Duration::from_millis(15));

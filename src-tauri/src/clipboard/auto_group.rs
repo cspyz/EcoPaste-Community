@@ -156,7 +156,7 @@ mod tests {
         ];
 
         let url_item = sample_text(
-            "https://github.com/ayangweb/EcoPaste",
+            "https://github.com/cspyz/KlipKit",
             Some(r"c:\apps\chrome.exe"),
         );
         assert_eq!(

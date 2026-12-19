@@ -1,6 +1,7 @@
 import type { FC } from "react";
 import { useTranslation } from "react-i18next";
 import type { StorageUsage } from "@/commands";
+import KlipKitLogo from "@/components/KlipKitLogo";
 import { cn } from "@/utils/cn";
 import { isMac } from "@/utils/is";
 import { preferenceTabs } from "../config/preferenceSchema";
@@ -43,16 +44,11 @@ const PreferenceSidebar: FC<PreferenceSidebarProps> = (props) => {
       data-tauri-drag-region
     >
       <div
-        className={cn("flex items-center gap-2 px-4 py-4", {
+        className={cn("flex items-center gap-2.5 px-4 py-4", {
           "pt-10": isMac,
         })}
       >
-        <img
-          alt=""
-          className="size-10 shrink-0 object-contain"
-          draggable={false}
-          src="/logo.png"
-        />
+        <KlipKitLogo size={32} />
         <div className="flex h-full flex-col justify-between">
           <div className="font-semibold text-ant-text text-base leading-none">
             {appNameLabel}

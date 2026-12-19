@@ -25,7 +25,7 @@ pub struct Settings {
 #[serde(default, rename_all = "camelCase")]
 pub struct General {
     pub auto_start: bool,
-    /// Windows: persist the user's intent to run EcoPaste with administrator privileges.
+    /// Windows: persist the user's intent to run KlipKit with administrator privileges.
     pub run_as_admin: bool,
     /// macOS 菜单栏 / Windows 系统托盘图标。
     pub tray_icon: bool,
@@ -74,6 +74,7 @@ pub enum OnboardingLegacyImportType {
 #[serde(default, rename_all = "camelCase")]
 pub struct Appearance {
     pub theme: Theme,
+    pub accent_color: AccentColor,
     pub language: Language,
     pub compact_mode: bool,
     pub window_opacity: u8,
@@ -83,11 +84,22 @@ impl Default for Appearance {
     fn default() -> Self {
         Self {
             theme: Theme::Auto,
+            accent_color: AccentColor::Indigo,
             language: Language::ZhCN,
             compact_mode: false,
             window_opacity: 100,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AccentColor {
+    #[default]
+    Indigo,
+    Teal,
+    Vermilion,
+    Graphite,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]

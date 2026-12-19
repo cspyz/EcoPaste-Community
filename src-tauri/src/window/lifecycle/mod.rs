@@ -471,7 +471,7 @@ fn snapshot_phase(state: &RuntimeState, has_window: bool) -> LifecyclePhase {
     state.phase
 }
 
-/// 取窗口的按需重建函数；非 `DestroyWhenIdle` 或未登记窗口返回 `None`。
+/// 取窗口的按需建窗/重建函数；无 build 声明或未登记窗口返回 `None`。
 /// 供 `show_window` 在窗口已销毁时重建 WebView。
 pub fn rebuild_fn(label: &str) -> Option<fn(&AppHandle) -> crate::core::Result<()>> {
     descriptor_for(label).and_then(|descriptor| descriptor.build)
@@ -669,6 +669,7 @@ fn finish_destroy_idle(app: &AppHandle, label: &str, generation: u64) {
         // 否则带着 swizzle 子类析构会 abort。
         if let Err(err) = window.destroy() {
             log::error!("idle destroy window failed for {label}: {err}");
+            manager.transition(app, label, LifecyclePhase::HiddenWarm, "destroy-failed");
             return;
         }
     }

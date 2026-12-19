@@ -34,6 +34,8 @@ const IMAGE_VIEWER_SHOW_EVENT: &str = "image-viewer://show";
 static IMAGE_VIEWER_ITEM_ID: LazyLock<Mutex<Option<String>>> = LazyLock::new(|| Mutex::new(None));
 static IMAGE_VIEWER_QUERY: LazyLock<Mutex<Option<crate::db::models::ClipboardItemQuery>>> =
     LazyLock::new(|| Mutex::new(None));
+/// 串行化图片查看器建窗，避免连续双击大图入口并发走进存在性检查与建窗流程。
+static IMAGE_VIEWER_BUILD_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -157,12 +159,12 @@ pub fn set_image_viewer_always_on_top(app_handle: &AppHandle, always_on_top: boo
     Ok(())
 }
 
-/// 将剪贴板主窗口尺寸重置为默认大小（360×600），并解除贴边状态。
+/// 将剪贴板主窗口尺寸重置为默认大小（410×600），并解除贴边状态。
 pub fn reset_clipboard_window_size(app_handle: &AppHandle) -> Result<()> {
     edge_hide::ensure_restored(app_handle);
     let window = get_window(app_handle, CLIPBOARD_WINDOW_LABEL)?;
     window
-        .set_size(tauri::LogicalSize::new(360.0, 600.0))
+        .set_size(tauri::LogicalSize::new(410.0, 600.0))
         .map_err(|err| anyhow::anyhow!("reset clipboard window size: {err}"))?;
     state::save_window_state(app_handle, CLIPBOARD_WINDOW_LABEL)?;
     Ok(())
@@ -398,7 +400,7 @@ pub fn build_preference_window(app_handle: &AppHandle) -> Result<()> {
         PREFERENCE_WINDOW_LABEL,
         WebviewUrl::App("index.html/#/preference".into()),
     )
-    .title("EcoPaste Preference")
+    .title("KlipKit Preference")
     .inner_size(960.0, 600.0)
     .min_inner_size(960.0, 600.0)
     .center()
@@ -431,7 +433,7 @@ pub fn build_update_window(app_handle: &AppHandle) -> Result<()> {
         UPDATE_WINDOW_LABEL,
         WebviewUrl::App("index.html/#/update".into()),
     )
-    .title("EcoPaste Update")
+    .title("KlipKit Update")
     .inner_size(520.0, 230.0)
     .min_inner_size(520.0, 230.0)
     .center()
@@ -470,7 +472,7 @@ pub fn build_onboarding_window(app_handle: &AppHandle) -> Result<()> {
         ONBOARDING_WINDOW_LABEL,
         WebviewUrl::App("index.html/#/onboarding".into()),
     )
-    .title("EcoPaste Onboarding")
+    .title("KlipKit Onboarding")
     .inner_size(900.0, 600.0)
     .center()
     .resizable(false)
@@ -488,6 +490,11 @@ pub fn build_onboarding_window(app_handle: &AppHandle) -> Result<()> {
 
 /// 按需创建独立图片查看器窗口，支持缩放/旋转/OCR/导出等交互操作。
 pub fn build_image_viewer_window(app_handle: &AppHandle) -> Result<()> {
+    let _guard = IMAGE_VIEWER_BUILD_LOCK.lock().unwrap_or_else(|poisoned| {
+        log::error!("image viewer build lock mutex poisoned, recovering");
+        poisoned.into_inner()
+    });
+
     if app_handle
         .get_webview_window(IMAGE_VIEWER_WINDOW_LABEL)
         .is_some()
@@ -500,7 +507,7 @@ pub fn build_image_viewer_window(app_handle: &AppHandle) -> Result<()> {
         IMAGE_VIEWER_WINDOW_LABEL,
         WebviewUrl::App("index.html/#/image-viewer".into()),
     )
-    .title("EcoPaste Image Viewer")
+    .title("KlipKit Image Viewer")
     .inner_size(920.0, 680.0)
     .min_inner_size(560.0, 440.0)
     .center()
@@ -531,22 +538,22 @@ pub fn open_image_viewer(
     item_id: String,
     query: Option<crate::db::models::ClipboardItemQuery>,
 ) -> Result<()> {
-    let exists = app_handle
-        .get_webview_window(IMAGE_VIEWER_WINDOW_LABEL)
-        .is_some();
+    if let Some(window) = app_handle.get_webview_window(IMAGE_VIEWER_WINDOW_LABEL) {
+        if !window.is_visible().unwrap_or(false) && is_image_viewer_pin_mode() {
+            let _ = set_image_viewer_pin_mode(app_handle, false);
+        }
+    }
 
     set_image_viewer_item_id(Some(item_id.clone()));
     set_image_viewer_query(query.clone());
     show_window(app_handle, IMAGE_VIEWER_WINDOW_LABEL)?;
 
-    if exists {
-        app_handle
-            .emit_to(
-                IMAGE_VIEWER_WINDOW_LABEL,
-                IMAGE_VIEWER_SHOW_EVENT,
-                ImageViewerShowPayload { item_id, query },
-            )
-            .map_err(|err| anyhow::anyhow!("emit image viewer show: {err}"))?;
+    if let Err(err) = app_handle.emit_to(
+        IMAGE_VIEWER_WINDOW_LABEL,
+        IMAGE_VIEWER_SHOW_EVENT,
+        ImageViewerShowPayload { item_id, query },
+    ) {
+        log::debug!("emit image viewer show deferred until webview ready: {err}");
     }
 
     Ok(())

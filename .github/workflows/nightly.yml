@@ -225,7 +225,7 @@ jobs:
 
           const cargoLockPath = "src-tauri/Cargo.lock";
           const cargoLock = fs.readFileSync(cargoLockPath, "utf8").replace(
-            /(name = "EcoPaste"\nversion = ")[^"]+(")/,
+            /(name = "KlipKit"\nversion = ")[^"]+(")/,
             `$1${version}$2`,
           );
           fs.writeFileSync(cargoLockPath, cargoLock);

@@ -71,9 +71,12 @@ const Preview: FC = () => {
     previewState,
     payloadResetToken,
   );
-  const measuredPanelSize = useMeasuredPanelSize(panelMeasureRef);
   const active = previewState !== null;
   const visibleState = previewState ?? renderState;
+  const measuredPanelSize = useMeasuredPanelSize(
+    panelMeasureRef,
+    Boolean(visibleState),
+  );
   const effectivePanelSize = visibleState
     ? resolveEffectivePanelSize(visibleState.layout, measuredPanelSize, payload)
     : measuredPanelSize;
